@@ -305,6 +305,10 @@ function StudioPrecisionFader({
 
 let routerStateCache: RouterState | null = null;
 
+export function clearRouterStateCache(): void {
+  routerStateCache = null;
+}
+
 export default function RouterPanel() {
   const [state, setState] = useState<RouterState | null>(() => routerStateCache);
   const [initError, setInitError] = useState<string | null>(null);
@@ -366,6 +370,8 @@ export default function RouterPanel() {
   stateRef.current = state;
   const isMountedRef = useRef(true);
   const appsRefreshInFlightRef = useRef(false);
+  const customLabelDirtyRef = useRef(false);
+  const openPickerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -374,14 +380,34 @@ export default function RouterPanel() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!openPickerStrip) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (openPickerRef.current && !openPickerRef.current.contains(e.target as Node)) {
+        setOpenPickerStrip(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpenPickerStrip(null);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openPickerStrip]);
+
   const applyRouterState = (st: RouterState) => {
     routerStateCache = st;
     stateRef.current = st;
     setState(st);
     setInitError(null);
     setObsPort(st.obs_ws_port || 4455);
-    if (st.custom_cable_label) {
-      setCustomLabelInput((prev) => (prev ? prev : st.custom_cable_label));
+    if (st.custom_cable_label && !customLabelDirtyRef.current) {
+      setCustomLabelInput(st.custom_cable_label);
     }
   };
 
@@ -510,9 +536,32 @@ export default function RouterPanel() {
       ) {
         return;
       }
-      routerStateCache = ev.payload;
-      stateRef.current = ev.payload;
-      setState(ev.payload);
+      applyRouterState(ev.payload);
+    });
+
+    const unlistenBackup = listen("backup-restored", () => {
+      if (cancelled) return;
+      for (const timer of stripPersistTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      stripPersistTimersRef.current.clear();
+      pendingStripsRef.current.clear();
+      if (masterPersistTimerRef.current !== null) {
+        clearTimeout(masterPersistTimerRef.current);
+        masterPersistTimerRef.current = null;
+      }
+      pendingMasterRef.current = null;
+      if (iemPadTimerRef.current !== null) {
+        clearTimeout(iemPadTimerRef.current);
+        iemPadTimerRef.current = null;
+      }
+      pendingIemRef.current = null;
+      customLabelDirtyRef.current = false;
+      invoke<RouterState>("get_router_state_instant")
+        .then((st) => {
+          if (!cancelled) applyRouterState(st);
+        })
+        .catch(() => {});
     });
 
     return () => {
@@ -520,6 +569,7 @@ export default function RouterPanel() {
       clearInterval(meterTimer);
       clearInterval(sessionTimer);
       unlistenRouter.then((f) => f()).catch(() => {});
+      unlistenBackup.then((f) => f()).catch(() => {});
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -574,18 +624,18 @@ export default function RouterPanel() {
   }, []);
 
   const pushStrip = async (nextStrip: StripConfig, persist = true) => {
-    if (!state) return;
+    const base = stateRef.current;
+    if (!base) return;
     const seq = ++mutationSeqRef.current;
     activeMutationsRef.current += 1;
     lastLocalEditMsRef.current = Date.now();
-    setState((curr) =>
-      curr
-        ? {
-            ...curr,
-            strips: curr.strips.map((s) => (s.id === nextStrip.id ? nextStrip : s)),
-          }
-        : curr
-    );
+    const optimistic: RouterState = {
+      ...base,
+      strips: base.strips.map((s) => (s.id === nextStrip.id ? nextStrip : s)),
+    };
+    routerStateCache = optimistic;
+    stateRef.current = optimistic;
+    setState(optimistic);
     const existingTimer = stripPersistTimersRef.current.get(nextStrip.id);
     if (existingTimer !== undefined) {
       clearTimeout(existingTimer);
@@ -1486,7 +1536,10 @@ export default function RouterPanel() {
                     <button
                       key={preset}
                       type="button"
-                      onClick={() => setCustomLabelInput(preset)}
+                      onClick={() => {
+                        customLabelDirtyRef.current = true;
+                        setCustomLabelInput(preset);
+                      }}
                       className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${
                         customLabelInput === preset
                           ? "bg-cyan-500/20 border-cyan-400/40 text-cyan-200"
@@ -1501,7 +1554,10 @@ export default function RouterPanel() {
                 <div className="flex items-center gap-2">
                   <input
                     value={customLabelInput}
-                    onChange={(e) => setCustomLabelInput(e.target.value)}
+                    onChange={(e) => {
+                      customLabelDirtyRef.current = true;
+                      setCustomLabelInput(e.target.value);
+                    }}
                     placeholder="e.g. Stream Mix"
                     className="flex-1 bg-[#151a25] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white"
                   />
@@ -1726,7 +1782,12 @@ export default function RouterPanel() {
 
                 {/* Floating App Picker Menu */}
                 {pickerOpen && (
-                  <div className="absolute left-2 w-[232px] top-[46px] z-30 bg-[#171c28] border border-white/15 rounded-xl shadow-2xl p-2 space-y-1.5">
+                  <div
+                    ref={openPickerRef}
+                    className={`absolute ${
+                      strip.id === "browser" ? "right-2" : "left-2"
+                    } w-[232px] max-w-[calc(100vw-2rem)] top-[46px] z-30 bg-[#171c28] border border-white/15 rounded-xl shadow-2xl p-2 space-y-1.5`}
+                  >
                     <div className="flex items-center justify-between px-1.5 py-0.5 border-b border-white/[0.07]">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
                         Running Apps ({pickableApps.length})

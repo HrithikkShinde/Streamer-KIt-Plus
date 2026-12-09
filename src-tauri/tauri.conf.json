@@ -54,7 +54,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' tauri: asset:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://cdn.7tv.app https://cdn.betterttv.net https://cdn.frankerfacez.com https://static-cdn.jtvnw.net; connect-src 'self' http://127.0.0.1:17890 ws://127.0.0.1:17890 https://7tv.io https://api.betterttv.net https://api.frankerfacez.com; media-src 'self' blob: data:; font-src 'self' data:"
+      "csp": "default-src 'self' tauri: asset:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://cdn.7tv.app https://cdn.betterttv.net https://cdn.frankerfacez.com https://static-cdn.jtvnw.net https://files.kick.com https://yt3.ggpht.com https://lh3.googleusercontent.com https://www.youtube.com https://youtube.com https://fonts.gstatic.com; connect-src 'self' http://127.0.0.1:17890 ws://127.0.0.1:17890 https://7tv.io https://api.betterttv.net https://api.frankerfacez.com; media-src 'self' blob: data:; font-src 'self' data:"
     }
   },
   "bundle": {

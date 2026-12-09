@@ -392,8 +392,190 @@ export function extractTwitchChannelSlug(input: string): string {
   return candidate.replace(/^#/, "").replace(/[^a-zA-Z0-9_]/g, "").toLowerCase();
 }
 
+const SAFE_EMOTE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+function unescapeIrcTagValue(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === "\\" && i + 1 < raw.length) {
+      i += 1;
+      const next = raw[i];
+      if (next === "s") out += " ";
+      else if (next === ":") out += ";";
+      else if (next === "\\") out += "\\";
+      else if (next === "r") out += "\r";
+      else if (next === "n") out += "\n";
+      else out += next;
+    } else {
+      out += raw[i];
+    }
+  }
+  return out;
+}
+
+function stripTwitchActionWrapper(raw: string): string {
+  if (raw.startsWith("\u0001ACTION ") && raw.endsWith("\u0001")) {
+    return raw.slice(8, -1);
+  }
+  return raw;
+}
+
+function parseTwitchEmotesTag(tagVal: string | undefined, rawText: string) {
+  if (!tagVal || !rawText) return [];
+  const chars = Array.from(rawText);
+  const emotes: Array<{ code: string; url: string }> = [];
+  const seen = new Set<string>();
+  for (const entry of tagVal.split("/")) {
+    const colon = entry.indexOf(":");
+    if (colon <= 0) continue;
+    const id = entry.slice(0, colon);
+    if (!SAFE_EMOTE_ID_RE.test(id)) continue;
+    const ranges = entry.slice(colon + 1).split(",");
+    for (const range of ranges) {
+      const dash = range.indexOf("-");
+      if (dash <= 0) continue;
+      const start = Number.parseInt(range.slice(0, dash), 10);
+      const end = Number.parseInt(range.slice(dash + 1), 10);
+      if (Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start <= end && end < chars.length) {
+        const code = chars.slice(start, end + 1).join("");
+        if (code.trim() && !seen.has(code)) {
+          seen.add(code);
+          emotes.push({
+            code,
+            url: `https://static-cdn.jtvnw.net/emoticons/v2/${id}/default/dark/2.0`,
+          });
+          break;
+        }
+      }
+    }
+  }
+  return emotes;
+}
+
+export function parseKickContentEmotes(raw: string): {
+  text: string;
+  emotes: Array<{ code: string; url: string }>;
+} {
+  const emotes: Array<{ code: string; url: string }> = [];
+  const seen = new Set<string>();
+  const text = raw
+    .replace(/\[emote:(\d{1,16}):([^\s[\]]{1,64})\]/g, (_match, id: string, name: string) => {
+      if (!seen.has(name)) {
+        seen.add(name);
+        emotes.push({
+          code: name,
+          url: `https://files.kick.com/emotes/${id}/fullsize`,
+        });
+      }
+      return ` ${name} `;
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+  return { text, emotes };
+}
+
+export function parseKickPusherEvent(parsed: { event?: string; data?: string }): ChatMessage | null {
+  if (!parsed?.event || typeof parsed.data !== "string") return null;
+  let data: Record<string, unknown>;
+  try {
+    data = JSON.parse(parsed.data) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  if (parsed.event === "App\\Events\\ChatMessageEvent") {
+    const content = typeof data.content === "string" ? data.content : "";
+    const { text, emotes } = parseKickContentEmotes(content);
+    if (!text) return null;
+    const sender = (data.sender ?? {}) as {
+      username?: string;
+      identity?: { color?: string; badges?: Array<{ type?: string }> };
+    };
+    const badges = ["KICK"];
+    if (Array.isArray(sender.identity?.badges)) {
+      for (const b of sender.identity.badges) {
+        if (b?.type && ["broadcaster", "moderator", "vip", "subscriber"].includes(b.type)) {
+          badges.push(b.type);
+        }
+      }
+    }
+    return {
+      id: typeof data.id === "string" && data.id ? data.id : `kick-${Date.now()}`,
+      platform: "kick",
+      author: sender.username || "KickUser",
+      color: sanitizeHexColor(sender.identity?.color, "#53FC18"),
+      text,
+      badges,
+      timestamp: new Date().toISOString(),
+      ...(emotes.length > 0 ? { emotes } : {}),
+    };
+  }
+
+  if (parsed.event === "App\\Events\\SubscriptionEvent") {
+    const author = typeof data.username === "string" && data.username ? data.username : "KickUser";
+    const months = Math.max(1, Number(data.months) || 1);
+    return {
+      id: `kick-sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      platform: "kick",
+      author,
+      color: "#34D399",
+      text: months > 1 ? `subscribed for ${months} months!` : "just subscribed to the channel!",
+      badges: ["KICK", "SUB"],
+      timestamp: new Date().toISOString(),
+      event_type: "sub",
+      event_label: months > 1 ? `KICK RESUB • ${months} MO` : "KICK SUB",
+      event_amount: `${months} mo`,
+    };
+  }
+
+  if (parsed.event === "App\\Events\\GiftedSubscriptionsEvent") {
+    const author =
+      typeof data.gifter_username === "string" && data.gifter_username
+        ? data.gifter_username
+        : "KickUser";
+    const count = Math.max(1, Array.isArray(data.gifted_usernames) ? data.gifted_usernames.length : 1);
+    return {
+      id: `kick-gift-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      platform: "kick",
+      author,
+      color: "#E879F9",
+      text: `gifted ${count} subscription${count === 1 ? "" : "s"} to the channel!`,
+      badges: ["KICK", "GIFT"],
+      timestamp: new Date().toISOString(),
+      event_type: "gift_sub",
+      event_label: count === 1 ? "GIFTED 1 SUB" : `GIFTED ${count} SUBS`,
+      event_amount: `${count} Subs`,
+    };
+  }
+
+  if (
+    parsed.event === "App\\Events\\StreamHostEvent" ||
+    parsed.event === "App\\Events\\ChatroomHostEvent"
+  ) {
+    const author =
+      typeof data.host_username === "string" && data.host_username
+        ? data.host_username
+        : "KickStreamer";
+    const viewers = Math.max(1, Number(data.number_viewers) || 1);
+    const optMsg = typeof data.optional_message === "string" ? data.optional_message.trim() : "";
+    return {
+      id: `kick-host-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      platform: "kick",
+      author,
+      color: "#38BDF8",
+      text: optMsg || `hosted the stream with ${viewers} viewers!`,
+      badges: ["KICK", "RAID"],
+      timestamp: new Date().toISOString(),
+      event_type: "raid",
+      event_label: `HOST • ${viewers} VIEWERS`,
+      event_amount: `${viewers} Viewers`,
+    };
+  }
+
+  return null;
+}
+
 export function parseTwitchIrcLine(line: string): ChatMessage | null {
-  if (!line.includes(" PRIVMSG #")) return null;
   const tags: Record<string, string> = {};
   let rest = line;
   if (line.startsWith("@")) {
@@ -408,23 +590,7 @@ export function parseTwitchIrcLine(line: string): ChatMessage | null {
       }
     }
   }
-  const privIdx = rest.indexOf(" PRIVMSG #");
-  if (privIdx < 0) return null;
-  const prefix = rest.slice(0, privIdx).trim();
-  const msgPart = rest.slice(privIdx + 10);
-  const colonIdx = msgPart.indexOf(" :");
-  if (colonIdx < 0) return null;
-  const text = msgPart.slice(colonIdx + 2).trim();
-  if (!text) return null;
 
-  let ircLogin = "";
-  if (prefix.startsWith(":")) {
-    const bang = prefix.indexOf("!");
-    ircLogin = (bang > 1 ? prefix.slice(1, bang) : prefix.slice(1)).trim();
-  }
-  const author = tags["display-name"] || ircLogin || "TwitchUser";
-  const color = sanitizeHexColor(tags["color"], "#9146FF");
-  const id = tags["id"] || `tw-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const badges: string[] = [];
   if (tags["badges"]) {
     for (const b of tags["badges"].split(",")) {
@@ -432,23 +598,164 @@ export function parseTwitchIrcLine(line: string): ChatMessage | null {
       if (slash > 0) badges.push(b.slice(0, slash));
     }
   }
-  return {
-    id,
-    platform: "twitch",
-    author,
-    color,
-    text,
-    badges,
-    timestamp: new Date().toISOString(),
-  };
+
+  const privIdx = rest.indexOf(" PRIVMSG #");
+  if (privIdx >= 0) {
+    const prefix = rest.slice(0, privIdx).trim();
+    const msgPart = rest.slice(privIdx + 10);
+    const colonIdx = msgPart.indexOf(" :");
+    if (colonIdx < 0) return null;
+    const unwrapped = stripTwitchActionWrapper(msgPart.slice(colonIdx + 2));
+    const text = unwrapped.trim();
+    if (!text) return null;
+
+    let ircLogin = "";
+    if (prefix.startsWith(":")) {
+      const bang = prefix.indexOf("!");
+      ircLogin = (bang > 1 ? prefix.slice(1, bang) : prefix.slice(1)).trim();
+    }
+    const author = tags["display-name"] || ircLogin || "TwitchUser";
+    const color = sanitizeHexColor(tags["color"], "#9146FF");
+    const id = tags["id"] || `tw-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const emotes = parseTwitchEmotesTag(tags["emotes"], unwrapped);
+    const bits = Number.parseInt(tags["bits"] || "0", 10);
+    const hasBits = Number.isFinite(bits) && bits > 0;
+    if (hasBits) badges.push("BITS");
+
+    return {
+      id,
+      platform: "twitch",
+      author,
+      color,
+      text,
+      badges,
+      timestamp: new Date().toISOString(),
+      ...(hasBits
+        ? {
+            event_type: "bits",
+            event_label: `CHEER • ${bits} BITS`,
+            event_amount: `${bits} Bits`,
+          }
+        : {}),
+      ...(emotes.length > 0 ? { emotes } : {}),
+    };
+  }
+
+  const noticeIdx = rest.indexOf(" USERNOTICE #");
+  if (noticeIdx >= 0) {
+    const msgId = tags["msg-id"] || "";
+    if (!msgId) return null;
+    const msgPart = rest.slice(noticeIdx + 13);
+    const colonIdx = msgPart.indexOf(" :");
+    const userRaw = colonIdx >= 0 ? stripTwitchActionWrapper(msgPart.slice(colonIdx + 2)) : "";
+    const userMsg = userRaw.trim();
+    const sysMsg = tags["system-msg"] ? unescapeIrcTagValue(tags["system-msg"]).trim() : "";
+    const author = tags["display-name"] || tags["login"] || tags["msg-param-displayName"] || "TwitchUser";
+    const id = tags["id"] || `tw-ev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const emotes = parseTwitchEmotesTag(tags["emotes"], userRaw);
+
+    let eventType: ChatMessage["event_type"];
+    let eventLabel: string;
+    let eventAmount: string | undefined;
+    let fallbackText = "";
+    let fallbackColor = "#34D399";
+
+    if (msgId === "sub") {
+      badges.push("SUB");
+      const plan = tags["msg-param-sub-plan"];
+      const label =
+        plan === "Prime"
+          ? "PRIME SUB"
+          : plan === "2000"
+          ? "TIER 2 SUB"
+          : plan === "3000"
+          ? "TIER 3 SUB"
+          : "NEW SUB";
+      eventType = "sub";
+      eventLabel = label;
+      eventAmount = label;
+      fallbackText = "subscribed to the channel!";
+    } else if (msgId === "resub") {
+      badges.push("RESUB");
+      const months = Number.parseInt(
+        tags["msg-param-cumulative-months"] || tags["msg-param-months"] || "0",
+        10
+      );
+      eventType = "sub";
+      eventLabel = months > 0 ? `RESUB • ${months} MO` : "RESUB";
+      eventAmount = months > 0 ? `${months} mo` : undefined;
+      fallbackText = months > 0 ? `resubscribed for ${months} months!` : "resubscribed!";
+    } else if (msgId === "subgift" || msgId === "anonsubgift") {
+      badges.push("GIFT");
+      const recipient =
+        tags["msg-param-recipient-display-name"] || tags["msg-param-recipient-user-name"] || "a viewer";
+      eventType = "gift_sub";
+      eventLabel = "GIFTED SUB";
+      eventAmount = "1 Sub";
+      fallbackText = `gifted a subscription to ${recipient}!`;
+      fallbackColor = "#E879F9";
+    } else if (msgId === "submysterygift") {
+      badges.push("GIFT");
+      const count = Math.max(1, Number.parseInt(tags["msg-param-mass-gift-count"] || "1", 10) || 1);
+      eventType = "gift_sub";
+      eventLabel = count === 1 ? "GIFTED 1 SUB" : `GIFTED ${count} SUBS`;
+      eventAmount = `${count} Subs`;
+      fallbackText = `is gifting ${count} subscription${count === 1 ? "" : "s"} to the community!`;
+      fallbackColor = "#E879F9";
+    } else if (msgId === "raid") {
+      badges.push("RAID");
+      const viewers = Math.max(1, Number.parseInt(tags["msg-param-viewerCount"] || "1", 10) || 1);
+      eventType = "raid";
+      eventLabel = `RAID • ${viewers} VIEWERS`;
+      eventAmount = `${viewers} Viewers`;
+      fallbackText = `is raiding with ${viewers} viewers!`;
+      fallbackColor = "#38BDF8";
+    } else if (
+      msgId === "giftpaidupgrade" ||
+      msgId === "primepaidupgrade" ||
+      msgId === "payforward" ||
+      msgId === "standardpayforward"
+    ) {
+      badges.push("SUB");
+      eventType = "sub";
+      eventLabel = "SUB UPGRADE";
+      fallbackText = "upgraded their subscription!";
+    } else if (msgId === "announcement") {
+      badges.push("ANNOUNCEMENT");
+      eventType = "announcement";
+      eventLabel = "ANNOUNCEMENT";
+      fallbackColor = "#818CF8";
+    } else {
+      return null;
+    }
+
+    const text = userMsg || sysMsg || fallbackText;
+    if (!text) return null;
+    return {
+      id,
+      platform: "twitch",
+      author,
+      color: sanitizeHexColor(tags["color"], fallbackColor),
+      text,
+      badges,
+      timestamp: new Date().toISOString(),
+      event_type: eventType,
+      event_label: eventLabel,
+      ...(eventAmount ? { event_amount: eventAmount } : {}),
+      ...(emotes.length > 0 ? { emotes } : {}),
+    };
+  }
+
+  return null;
 }
 
 export function isChatMessageBlocked(msg: ChatMessage, cfg: ChatConfig): boolean {
   const authorLow = msg.author.trim().toLowerCase();
-  if (cfg.filter_hide_bots && KNOWN_BOTS.has(authorLow)) return true;
-  if (cfg.filter_hide_commands && msg.text.trim().startsWith("!")) return true;
+  const isAlert = Boolean(msg.event_type);
+  if (cfg.filter_hide_bots && !isAlert && KNOWN_BOTS.has(authorLow)) return true;
+  if (cfg.filter_hide_commands && !isAlert && msg.text.trim().startsWith("!")) return true;
   if (cfg.filter_block_links && /https?:\/\/|www\.|\.[a-z]{2,}\//i.test(msg.text)) return true;
-  if (cfg.filter_block_caps) {
+  if (cfg.filter_block_caps && !isAlert) {
     const letters = msg.text.replace(/[^a-zA-Z]/g, "");
     if (letters.length >= 8) {
       const upper = letters.replace(/[^A-Z]/g, "").length;
@@ -1597,23 +1904,9 @@ class WebSandboxRuntime {
               ws.send(JSON.stringify({ event: "pusher:pong", data: {} }));
               return;
             }
-            if (parsed.event === "App\\Events\\ChatMessageEvent" && typeof parsed.data === "string") {
-              const data = JSON.parse(parsed.data) as {
-                id?: string;
-                content?: string;
-                sender?: { username?: string; identity?: { color?: string } };
-              };
-              if (data.content) {
-                this.pushIncomingChatMessage({
-                  id: data.id || `kick-${Date.now()}`,
-                  platform: "kick",
-                  author: data.sender?.username || "KickUser",
-                  color: sanitizeHexColor(data.sender?.identity?.color, "#53FC18"),
-                  text: data.content,
-                  badges: ["KICK"],
-                  timestamp: new Date().toISOString(),
-                });
-              }
+            const kickMsg = parseKickPusherEvent(parsed);
+            if (kickMsg) {
+              this.pushIncomingChatMessage(kickMsg);
             }
           } catch {
             // ignore malformed frames
@@ -2285,33 +2578,75 @@ class WebSandboxRuntime {
 
       case "send_test_chat_messages": {
         const tag = this.chatConfig.streamer_name?.trim() || "Streamer";
+        const now = Date.now();
         const samples: ChatMessage[] = [
           {
-            id: `test-${Date.now()}-1`,
+            id: `test-${now}-1`,
             platform: "twitch",
             author: "AlexFPS",
             color: "#9146FF",
-            text: `Audio sounds super crisp today @${tag} PogChamp`,
+            text: `Audio sounds super crisp today @${tag} 🔥 Kappa`,
             badges: ["subscriber"],
             timestamp: new Date().toISOString(),
+            emotes: [
+              {
+                code: "Kappa",
+                url: "https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/2.0",
+              },
+            ],
           },
           {
-            id: `test-${Date.now()}-2`,
+            id: `test-${now}-2`,
+            platform: "twitch",
+            author: "ApexValkyrie",
+            color: "#A855F7",
+            text: "500 bits for that insane ace! 🏆",
+            badges: ["BITS", "subscriber"],
+            timestamp: new Date().toISOString(),
+            event_type: "bits",
+            event_label: "CHEER • 500 BITS",
+            event_amount: "500 Bits",
+          },
+          {
+            id: `test-${now}-3`,
             platform: "yt-h",
             author: "MayaStreams",
             color: "#FACC15",
-            text: "[$5.00] Keep crushing these ranked matches!",
+            text: "Keep crushing these ranked matches! 🎉💯",
             badges: ["YT-H", "SUPERCHAT"],
             timestamp: new Date().toISOString(),
+            event_type: "superchat",
+            event_label: "SUPER CHAT • $5.00",
+            event_amount: "$5.00",
           },
           {
-            id: `test-${Date.now()}-3`,
+            id: `test-${now}-4`,
+            platform: "yt-v",
+            author: "ShortsViewer99",
+            color: "#34D399",
+            text: "Joined channel memberships! 🙌",
+            badges: ["YT-V", "MEMBER"],
+            timestamp: new Date().toISOString(),
+            event_type: "membership",
+            event_label: "NEW MEMBER",
+          },
+          {
+            id: `test-${now}-5`,
             platform: "kick",
             author: "KieranGG",
             color: "#53FC18",
-            text: "W clutch!! What mic preset is that?",
-            badges: ["KICK"],
+            text: "gifted 5 subscriptions! KEKW 🚀",
+            badges: ["KICK", "GIFT"],
             timestamp: new Date().toISOString(),
+            event_type: "gift_sub",
+            event_label: "GIFTED 5 SUBS",
+            event_amount: "5 Subs",
+            emotes: [
+              {
+                code: "KEKW",
+                url: "https://files.kick.com/emotes/37226/fullsize",
+              },
+            ],
           },
         ];
         samples.forEach((m, idx) => {
@@ -2405,8 +2740,10 @@ class WebSandboxRuntime {
         }
         this.emit("app-settings-updated", this.appSettings);
         this.emit("mic-settings-updated", this.micProfile.settings);
+        this.emit("router-state-updated", this.getRouterState());
         this.emit("chat-config-updated", this.chatConfig);
         this.emit("media-config-updated", this.mediaConfig);
+        this.emit("backup-restored", null);
         return `Restored Streamer Kit backup (exported ${String(obj.exported_at || "unknown")}).` as T;
       }
 

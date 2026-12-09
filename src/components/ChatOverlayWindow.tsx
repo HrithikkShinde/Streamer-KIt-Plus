@@ -8,7 +8,8 @@ import {
 import { Eye, Lock, ShieldCheck, Move } from "lucide-react";
 import type { ChatConfig, ChatMessage, ChatOverlayState } from "../types";
 import { ensureReadableAuthorColor, isDirectMentionOrSuperChat } from "../utils/chatAudio";
-import { preloadGlobalEmotes, renderTextWithEmotes } from "../utils/emotes";
+import { getChatEventVisual } from "../utils/chatEvents";
+import { preloadGlobalEmotes, renderTextWithEmotes, useEmotesVersion } from "../utils/emotes";
 
 interface TimedChatMessage extends ChatMessage {
   receivedAt: number;
@@ -83,6 +84,7 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
   });
   const [nowTick, setNowTick] = useState(() => Date.now());
   const scrollRef = useRef<HTMLDivElement>(null);
+  useEmotesVersion();
 
   const inDesktopRuntime = isInteractiveRuntime();
 
@@ -253,7 +255,9 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
         }`}
       >
         {visibleMessages.map((m) => {
-          const highlighted = isDirectMentionOrSuperChat(m, config.streamer_name);
+          const eventVisual = getChatEventVisual(m);
+          const highlighted =
+            Boolean(eventVisual) || isDirectMentionOrSuperChat(m, config.streamer_name);
           const authorColor = ensureReadableAuthorColor(m.color);
           const ageMs = nowTick - m.receivedAt;
           const fadeMs = (config.auto_fade_secs || 0) * 1000;
@@ -272,50 +276,72 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
                 }}
                 className={`px-1 py-0.5 leading-snug transition-opacity duration-500 ${clampClass} ${
                   isDying ? "opacity-15" : "opacity-100"
-                } ${highlighted ? "rounded bg-amber-500/25 pl-2 border-l-2 border-amber-400" : ""}`}
+                } ${
+                  eventVisual
+                    ? eventVisual.hudMinimalClass
+                    : highlighted
+                    ? "rounded bg-amber-500/25 pl-2 border-l-2 border-amber-400"
+                    : ""
+                }`}
               >
                 <PlatformMiniDot platform={m.platform} />
-                {m.badges.some((b) => b.toLowerCase() === "superchat") && (
+                {eventVisual && (
                   <span
-                    className="inline-block text-[9px] font-extrabold px-1 py-0.5 rounded mr-1 align-middle bg-amber-400 text-zinc-950"
+                    className={`inline-block text-[9px] font-extrabold px-1.5 py-0.5 rounded mr-1 align-middle ${eventVisual.badgeClass}`}
                     style={{ textShadow: "none" }}
                   >
-                    SUPER
+                    {eventVisual.label}
                   </span>
                 )}
                 <span className="font-bold mr-1" style={{ color: authorColor }}>
                   {m.author}:
                 </span>
                 <span className="text-zinc-50 font-medium break-words">
-                  {renderTextWithEmotes(m.text)}
+                  {renderTextWithEmotes(m.text, m.emotes)}
                 </span>
               </div>
             );
           }
+
+          const glassRgb = eventVisual
+            ? eventVisual.hudGlassBgRgb
+            : highlighted
+            ? "120, 83, 14"
+            : "10, 11, 16";
+          const glassAlpha =
+            eventVisual || highlighted
+              ? Math.min(0.88, (config.opacity || 0.85) * 0.72)
+              : Math.min(0.84, (config.opacity || 0.85) * 0.78);
 
           return (
             <div
               key={m.id}
               style={{
                 fontSize: `${config.font_size || 13}px`,
-                backgroundColor: highlighted
-                  ? `rgba(120, 83, 14, ${Math.min(0.88, (config.opacity || 0.85) * 0.72)})`
-                  : `rgba(10, 11, 16, ${Math.min(0.84, (config.opacity || 0.85) * 0.78)})`,
+                backgroundColor: `rgba(${glassRgb}, ${glassAlpha})`,
               }}
               className={`rounded-md px-2 py-1 leading-snug transition-opacity duration-500 ${clampClass} ${
-                highlighted ? "border-l-2 border-l-amber-400" : ""
+                eventVisual
+                  ? eventVisual.hudGlassBorderClass
+                  : highlighted
+                  ? "border-l-2 border-l-amber-400"
+                  : ""
               } ${isDying ? "opacity-15" : "opacity-100"}`}
             >
               <PlatformMiniDot platform={m.platform} />
-              {m.badges.some((b) => b.toLowerCase() === "superchat") && (
-                <span className="inline-block text-[9px] font-extrabold px-1 py-0.5 rounded mr-1 align-middle bg-amber-400 text-zinc-950">
-                  SUPER
+              {eventVisual && (
+                <span
+                  className={`inline-block text-[9px] font-extrabold px-1.5 py-0.5 rounded mr-1 align-middle ${eventVisual.badgeClass}`}
+                >
+                  {eventVisual.label}
                 </span>
               )}
               <span className="font-bold mr-1" style={{ color: authorColor }}>
                 {m.author}:
               </span>
-              <span className="text-zinc-100 break-words">{renderTextWithEmotes(m.text)}</span>
+              <span className="text-zinc-100 break-words">
+                {renderTextWithEmotes(m.text, m.emotes)}
+              </span>
             </div>
           );
         })}

@@ -1,4 +1,5 @@
 import type { ChatConfig, ChatMessage } from "../types";
+import { getChatEventKind } from "./chatEvents";
 
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -130,12 +131,42 @@ export function playHeadphoneChime(
   }
 }
 
+export function playAlertChime(volume: number = 0.45) {
+  const ctx = getAudioContext();
+  if (!ctx || ctx.state !== "running") return;
+  const now = ctx.currentTime;
+  const clampedVol = Math.max(0.02, Math.min(1.0, volume));
+  try {
+    const notes = [523.25, 659.25, 783.99]; // C5 -> E5 -> G5 soft celebratory triad
+    notes.forEach((freq, idx) => {
+      const t = now + idx * 0.06;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(clampedVol * 0.22, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.16);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.17);
+    });
+  } catch {
+    // ignore audio context errors
+  }
+}
+
+export function isChatAlertEvent(msg: ChatMessage): boolean {
+  return getChatEventKind(msg) !== null;
+}
+
 /**
- * Strict visual highlight check: ONLY true when the streamer is directly @mentioned
- * or when a paid SUPERCHAT arrives (never highlights ordinary subscribers or bots!).
+ * Strict visual & audio highlight check: true when the streamer is directly @mentioned
+ * or when a stream alert event arrives (Super Chat, Super Sticker, Sub, Gift Sub, Membership, Bits, Raid).
  */
 export function isDirectMentionOrSuperChat(msg: ChatMessage, streamerName: string): boolean {
-  if (msg.badges.some((b) => b.toLowerCase() === "superchat")) {
+  if (isChatAlertEvent(msg)) {
     return true;
   }
   const cleanTag = streamerName.trim().replace(/^@+/, "").toLowerCase();
@@ -185,6 +216,10 @@ export function ensureReadableAuthorColor(hex?: string): string {
 function sanitizeTextForTts(raw: string, maxChars: number): string {
   // Replace URLs with "link"
   let cleaned = raw.replace(/https?:\/\/\S+/gi, "link");
+  // Convert raw Kick emote markup [emote:123:Name] into plain name
+  cleaned = cleaned.replace(/\[emote:\d{1,16}:([^\s[\]]{1,64})\]/g, "$1");
+  // Remove raw YouTube super sticker placeholder token
+  cleaned = cleaned.replace(/:super_sticker:/g, "Super Sticker");
   // Collapse excessive repeated characters (e.g. "WWWWWWWW" -> "WWW")
   cleaned = cleaned.replace(/(.)\1{4,}/g, "$1$1$1");
   cleaned = cleaned.trim();
@@ -226,7 +261,8 @@ export function speakPrivateWhisperTts(msg: ChatMessage, cfg: ChatConfig, forceT
   }
 
   const body = sanitizeTextForTts(msg.text, cfg.tts_max_chars || 120);
-  if (!body) return;
+  const eventPrefix = msg.event_label?.replace(/•/g, " ").trim() || "";
+  if (!body && !eventPrefix) return;
 
   // Prevent TTS lag backlog during rapid chat bursts using generation isolation
   if (
@@ -239,7 +275,13 @@ export function speakPrivateWhisperTts(msg: ChatMessage, cfg: ChatConfig, forceT
   }
 
   const gen = ttsGeneration;
-  const spoken = cfg.tts_read_author ? `${msg.author} says: ${body}` : body;
+  const spoken = eventPrefix
+    ? cfg.tts_read_author
+      ? `${msg.author}, ${eventPrefix}: ${body}`
+      : `${eventPrefix}: ${body}`
+    : cfg.tts_read_author
+    ? `${msg.author} says: ${body}`
+    : body;
   const utter = new SpeechSynthesisUtterance(spoken);
   utter.volume = Math.max(0.05, Math.min(1.0, cfg.tts_volume ?? 0.55));
   utter.rate = Math.max(0.8, Math.min(1.8, cfg.tts_rate ?? 1.15));

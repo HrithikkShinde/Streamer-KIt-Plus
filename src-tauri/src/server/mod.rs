@@ -510,18 +510,30 @@ async fn chat_overlay_html() -> Html<&'static str> {
 <title>Streamer Kit — OBS Chat Overlay</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: transparent; font-family: 'Inter', 'Segoe UI', sans-serif; color: #f4f4f5; overflow: hidden; padding: 12px; }
+  body { background: transparent; font-family: 'Inter', 'Segoe UI', sans-serif, 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji'; color: #f4f4f5; overflow: hidden; padding: 12px; }
   #chat { display: flex; flex-direction: column; gap: 8px; justify-content: flex-end; height: calc(100vh - 24px); }
   .msg { background: rgba(12, 14, 20, 0.72); backdrop-filter: blur(8px); border-left: 3px solid #6366f1; padding: 8px 12px; border-radius: 10px; font-size: 15px; line-height: 1.4; animation: slideIn 0.2s ease-out; word-break: break-word; }
   .msg.twitch { border-left-color: #9146ff; }
   .msg.yt-h { border-left-color: #ff4e45; }
   .msg.yt-v { border-left-color: #ff8a00; }
   .msg.kick { border-left-color: #53fc18; }
+  .msg.ev-superchat, .msg.ev-supersticker { background: rgba(120, 83, 14, 0.84); border-left-color: #facc15; }
+  .msg.ev-bits { background: rgba(88, 28, 135, 0.84); border-left-color: #c084fc; }
+  .msg.ev-sub, .msg.ev-membership { background: rgba(6, 95, 70, 0.84); border-left-color: #34d399; }
+  .msg.ev-gift_sub, .msg.ev-gift_membership { background: rgba(112, 26, 117, 0.84); border-left-color: #e879f9; }
+  .msg.ev-raid { background: rgba(12, 74, 110, 0.84); border-left-color: #38bdf8; }
+  .msg.ev-announcement { background: rgba(49, 46, 129, 0.84); border-left-color: #818cf8; }
   .badge { display: inline-block; font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 4px; margin-right: 6px; vertical-align: middle; letter-spacing: 0.04em; }
   .b-twitch { background: #9146ff; color: #fff; }
   .b-yt-h { background: #ff0000; color: #fff; }
   .b-yt-v { background: #ff6a00; color: #fff; }
   .b-kick { background: #53fc18; color: #09090b; }
+  .ev-pill { display: inline-block; font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 4px; margin-right: 6px; vertical-align: middle; letter-spacing: 0.04em; background: #facc15; color: #09090b; }
+  .ev-pill.bits { background: #a855f7; color: #fff; }
+  .ev-pill.sub, .ev-pill.membership { background: #34d399; color: #052e16; }
+  .ev-pill.gift_sub, .ev-pill.gift_membership { background: #e879f9; color: #09090b; }
+  .ev-pill.raid { background: #38bdf8; color: #09090b; }
+  .ev-pill.announcement { background: #6366f1; color: #fff; }
   .author { font-weight: 700; margin-right: 6px; }
   @keyframes slideIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 </style>
@@ -531,8 +543,24 @@ async fn chat_overlay_html() -> Html<&'static str> {
 <script>
   const chat = document.getElementById('chat');
   const labels = { twitch: 'TWITCH', 'yt-h': 'YT HORIZ', 'yt-v': 'YT VERT', kick: 'KICK' };
+  const ALLOWED_EVENTS = { superchat: 1, supersticker: 1, membership: 1, gift_membership: 1, sub: 1, gift_sub: 1, bits: 1, raid: 1, announcement: 1 };
+  const ALLOWED_HOSTS = new Set([
+    'static-cdn.jtvnw.net', 'cdn.7tv.app', 'cdn.betterttv.net', 'cdn.frankerfacez.com',
+    'files.kick.com', 'yt3.ggpht.com', 'lh3.googleusercontent.com', 'www.youtube.com', 'youtube.com', 'fonts.gstatic.com'
+  ]);
   const emoteMap = new Map();
   const safeEmoteId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+  function safeEmoteUrl(raw) {
+    if (typeof raw !== 'string') return '';
+    const s = raw.trim();
+    if (!s || s.length > 512 || /[\s"'<>]/.test(s)) return '';
+    const norm = s.startsWith('//') ? 'https:' + s : s;
+    try {
+      const u = new URL(norm);
+      if (u.protocol !== 'https:' || u.username || u.password || u.port) return '';
+      return ALLOWED_HOSTS.has(u.hostname.toLowerCase()) ? u.toString() : '';
+    } catch { return ''; }
+  }
   Promise.allSettled([
     fetch('https://7tv.io/v3/emote-sets/global').then(r => r.json()).then(d => {
       for (const e of (d.emotes || [])) {
@@ -547,19 +575,85 @@ async fn chat_overlay_html() -> Html<&'static str> {
           emoteMap.set(e.code, `https://cdn.betterttv.net/emote/${e.id}/1x`);
         }
       }
+    }),
+    fetch('https://api.frankerfacez.com/v1/set/global').then(r => r.json()).then(d => {
+      const sets = d && d.sets ? Object.values(d.sets) : [];
+      for (const set of sets) {
+        for (const e of (set && set.emoticons ? set.emoticons : [])) {
+          if (!e || typeof e.name !== 'string' || emoteMap.has(e.name)) continue;
+          const u = safeEmoteUrl(e.urls && (e.urls['2'] || e.urls['1'] || e.urls['4']));
+          if (u) emoteMap.set(e.name, u);
+        }
+      }
     })
   ]).catch(() => {});
 
-  function appendRichText(parent, rawText) {
-    const parts = String(rawText || '').split(/(\s+)/);
+  function createEmoteImg(url, alt, isSticker) {
+    const safe = safeEmoteUrl(url);
+    if (!safe) return document.createTextNode(String(alt || ''));
+    const img = document.createElement('img');
+    img.src = safe;
+    img.alt = alt;
+    img.referrerPolicy = 'no-referrer';
+    img.style.cssText = isSticker
+      ? 'height:2.6em;width:auto;vertical-align:middle;display:inline-block;margin:0 4px;border-radius:4px;'
+      : 'height:1.35em;width:auto;vertical-align:middle;display:inline-block;margin:0 2px;';
+    return img;
+  }
+
+  function appendRichText(parent, rawText, msgEmotes) {
+    const localMap = new Map();
+    const colonCodes = [];
+    if (Array.isArray(msgEmotes)) {
+      for (const em of msgEmotes) {
+        if (em && typeof em.code === 'string' && em.code) {
+          const u = safeEmoteUrl(em.url);
+          if (u) {
+            localMap.set(em.code, { url: u, isSticker: !!em.is_sticker });
+            if (em.code.startsWith(':') && em.code.endsWith(':') && em.code.length >= 3) {
+              colonCodes.push(em.code);
+            }
+          }
+        }
+      }
+    }
+    const textStr = String(rawText || '').replace(/\[emote:(\d{1,16}):([^\s[\]]{1,64})\]/g, (_, id, name) => {
+      if (!localMap.has(name)) {
+        localMap.set(name, { url: `https://files.kick.com/emotes/${id}/fullsize`, isSticker: false });
+      }
+      return ` ${name} `;
+    });
+    const parts = textStr.split(/(\s+)/);
     for (const part of parts) {
+      if (!part) continue;
+      const local = localMap.get(part);
+      if (local) {
+        parent.appendChild(createEmoteImg(local.url, part, local.isSticker));
+        continue;
+      }
+      if (colonCodes.length > 0 && part.includes(':')) {
+        let cursor = 0, matched = false;
+        while (cursor < part.length) {
+          let bestIdx = -1, bestCode = '';
+          for (const code of colonCodes) {
+            const idx = part.indexOf(code, cursor);
+            if (idx !== -1 && (bestIdx === -1 || idx < bestIdx)) { bestIdx = idx; bestCode = code; }
+          }
+          if (bestIdx === -1) {
+            if (cursor < part.length) parent.appendChild(document.createTextNode(part.slice(cursor)));
+            break;
+          }
+          matched = true;
+          if (bestIdx > cursor) parent.appendChild(document.createTextNode(part.slice(cursor, bestIdx)));
+          const found = localMap.get(bestCode);
+          parent.appendChild(createEmoteImg(found.url, bestCode, found.isSticker));
+          cursor = bestIdx + bestCode.length;
+        }
+        if (matched) continue;
+      }
       const url = emoteMap.get(part);
       if (url) {
-        const img = document.createElement('img');
-        img.src = url;
-        img.alt = part;
-        img.style.cssText = 'height:1.35em;width:auto;vertical-align:middle;display:inline-block;margin:0 2px;';
-        parent.appendChild(img);
+        parent.appendChild(createEmoteImg(url, part, false));
       } else {
         parent.appendChild(document.createTextNode(part));
       }
@@ -601,18 +695,26 @@ async fn chat_overlay_html() -> Html<&'static str> {
         }
       }
       const plat = safePlatform(m.platform);
+      const evType = typeof m.event_type === 'string' && ALLOWED_EVENTS[m.event_type] ? m.event_type : '';
       const el = document.createElement('div');
-      el.className = `msg ${plat}`;
+      el.className = evType ? `msg ${plat} ev-${evType}` : `msg ${plat}`;
       const badge = document.createElement('span');
       badge.className = `badge b-${plat}`;
       badge.textContent = labels[plat] || 'CHAT';
+      el.appendChild(badge);
+      if (evType) {
+        const pill = document.createElement('span');
+        pill.className = `ev-pill ${evType}`;
+        pill.textContent = String(m.event_label || evType.toUpperCase());
+        el.appendChild(pill);
+      }
       const author = document.createElement('span');
       author.className = 'author';
       author.style.color = safeHexColor(m.color);
       author.textContent = String(m.author || 'Viewer') + ':';
       const text = document.createElement('span');
-      appendRichText(text, m.text);
-      el.append(badge, author, text);
+      appendRichText(text, m.text, m.emotes);
+      el.append(author, text);
       chat.appendChild(el);
       while (chat.children.length > 35) chat.removeChild(chat.firstChild);
     };

@@ -33,7 +33,8 @@ import {
   speakPrivateWhisperTts,
   stopWhisperTts,
 } from "../utils/chatAudio";
-import { preloadGlobalEmotes, renderTextWithEmotes } from "../utils/emotes";
+import { getChatEventVisual } from "../utils/chatEvents";
+import { preloadGlobalEmotes, renderTextWithEmotes, useEmotesVersion } from "../utils/emotes";
 
 type SettingsSection = "channels" | "hud" | "audio" | "filters";
 
@@ -124,7 +125,8 @@ const FADE_PRESETS: { label: string; secs: number }[] = [
 ];
 
 export default function ChatPanel() {
-  const [section, setSection] = useState<SettingsSection>("hud");
+  const [section, setSection] = useState<SettingsSection>("channels");
+  useEmotesVersion();
   const [config, setConfig] = useState<ChatConfig>(DEFAULT_CFG);
   const [status, setStatus] = useState<ChatStatus>({
     twitch_connected: false,
@@ -507,8 +509,8 @@ export default function ChatPanel() {
           {/* Segmented Tab Bar */}
           <div className="grid grid-cols-4 gap-1 p-1.5 bg-surface-900/90 border-b border-white/10 shrink-0">
             {[
-              { id: "hud" as const, label: "Ghost HUD", icon: Eye },
               { id: "channels" as const, label: "Channels", icon: Radio },
+              { id: "hud" as const, label: "Ghost HUD", icon: Eye },
               { id: "audio" as const, label: "Chime & TTS", icon: Headphones },
               { id: "filters" as const, label: "Filters", icon: ShieldAlert },
             ].map((tab) => {
@@ -519,7 +521,7 @@ export default function ChatPanel() {
                   key={tab.id}
                   type="button"
                   onClick={() => setSection(tab.id)}
-                  className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition ${
+                  className={`flex items-center justify-center gap-1 py-2 px-1.5 rounded-lg text-[11px] font-semibold transition ${
                     active
                       ? "bg-indigo-600 text-white shadow"
                       : "text-zinc-400 hover:text-zinc-200 hover:bg-white/5"
@@ -1009,7 +1011,7 @@ export default function ChatPanel() {
                         className="w-full bg-surface-800 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs"
                       >
                         <option value="all">Read All Short Messages</option>
-                        <option value="mentions_subs">Only @Mentions, VIPs & SuperChats</option>
+                        <option value="mentions_subs">Only @Mentions, VIPs & Stream Alerts</option>
                       </select>
 
                       <div className="grid grid-cols-2 gap-2.5">
@@ -1178,7 +1180,9 @@ export default function ChatPanel() {
               </div>
             ) : (
               messages.map((m) => {
-                const highlighted = isDirectMentionOrSuperChat(m, config.streamer_name);
+                const eventVisual = getChatEventVisual(m);
+                const highlighted =
+                  Boolean(eventVisual) || isDirectMentionOrSuperChat(m, config.streamer_name);
                 const authorColor = ensureReadableAuthorColor(m.color);
                 const platDot =
                   m.platform === "twitch"
@@ -1195,7 +1199,9 @@ export default function ChatPanel() {
                   <div
                     key={m.id}
                     className={`group flex items-start justify-between gap-2 text-[13px] leading-[1.45] px-2 py-1 rounded transition ${
-                      highlighted
+                      eventVisual
+                        ? eventVisual.feedRowClass
+                        : highlighted
                         ? "bg-amber-500/15 border-l-2 border-amber-400"
                         : "hover:bg-white/[0.04]"
                     }`}
@@ -1220,16 +1226,18 @@ export default function ChatPanel() {
                           VIP
                         </span>
                       )}
-                      {m.badges.some((b) => b.toLowerCase() === "superchat") && (
-                        <span className="inline-block text-[9px] font-extrabold px-1.5 py-0.5 rounded mr-1.5 bg-amber-400 text-zinc-950 align-middle">
-                          SUPERCHAT
+                      {eventVisual && (
+                        <span
+                          className={`inline-block text-[9px] font-extrabold px-1.5 py-0.5 rounded mr-1.5 align-middle ${eventVisual.badgeClass}`}
+                        >
+                          {eventVisual.label}
                         </span>
                       )}
                       <span className="font-bold mr-1.5" style={{ color: authorColor }}>
                         {m.author}:
                       </span>
                       <span className="text-zinc-100 break-words">
-                        {renderTextWithEmotes(m.text)}
+                        {renderTextWithEmotes(m.text, m.emotes)}
                       </span>
                     </div>
                     <button

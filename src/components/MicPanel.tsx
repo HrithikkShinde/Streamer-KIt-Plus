@@ -18,10 +18,10 @@ import {
   Activity,
   RefreshCw,
 } from "lucide-react";
+import { biquadMagDb } from "../utils/eqMath";
 import type {
   AudioDeviceInfo,
   AudioRecoveryEvent,
-  EqFilterBand,
   HwMicStatus,
   MicDspSettings,
   MicMeterSnapshot,
@@ -45,7 +45,6 @@ const DOT_COLORS = [
 const GRAPH_FREQS = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
 const LOG_MIN = Math.log10(18);
 const LOG_MAX = Math.log10(22000);
-const SR = 48000;
 
 function freqToX(freq: number, width: number) {
   const f = Math.max(18, Math.min(22000, freq));
@@ -65,90 +64,6 @@ function dbToY(db: number, height: number) {
 function yToDb(y: number, height: number) {
   const ratio = Math.max(0, Math.min(1, y / height));
   return Math.max(-12, Math.min(12, 14 - ratio * 28));
-}
-
-function biquadMagDb(band: EqFilterBand, f: number): number {
-  if (!band.enabled) return 0;
-  const f0 = Math.max(20, Math.min(SR * 0.45, band.frequency));
-  const q = Math.max(0.1, Math.min(18, band.q));
-  const w0 = (2 * Math.PI * f0) / SR;
-  const cosW0 = Math.cos(w0);
-  const sinW0 = Math.sin(w0);
-  const alpha = sinW0 / (2 * q);
-  const A = Math.pow(10, band.gain / 40);
-
-  let b0: number,
-    b1: number,
-    b2: number,
-    a0: number,
-    a1: number,
-    a2: number;
-
-  if (band.filter_type === "lowShelving" || band.filter_type === "lowShelf") {
-    const s = Math.max(0.1, Math.min(4, q * 1.4142));
-    const alphaS =
-      (sinW0 / 2) * Math.sqrt(Math.max(0.01, (A + 1 / A) * (1 / s - 1) + 2));
-    const twoSqrtA = 2 * Math.sqrt(A) * alphaS;
-    b0 = A * (A + 1 - (A - 1) * cosW0 + twoSqrtA);
-    b1 = 2 * A * (A - 1 - (A + 1) * cosW0);
-    b2 = A * (A + 1 - (A - 1) * cosW0 - twoSqrtA);
-    a0 = A + 1 + (A - 1) * cosW0 + twoSqrtA;
-    a1 = -2 * (A - 1 + (A + 1) * cosW0);
-    a2 = A + 1 + (A - 1) * cosW0 - twoSqrtA;
-  } else if (band.filter_type === "highShelving" || band.filter_type === "highShelf") {
-    const s = Math.max(0.1, Math.min(4, q * 1.4142));
-    const alphaS =
-      (sinW0 / 2) * Math.sqrt(Math.max(0.01, (A + 1 / A) * (1 / s - 1) + 2));
-    const twoSqrtA = 2 * Math.sqrt(A) * alphaS;
-    b0 = A * (A + 1 + (A - 1) * cosW0 + twoSqrtA);
-    b1 = -2 * A * (A - 1 + (A + 1) * cosW0);
-    b2 = A * (A + 1 + (A - 1) * cosW0 - twoSqrtA);
-    a0 = A + 1 - (A - 1) * cosW0 + twoSqrtA;
-    a1 = 2 * (A - 1 - (A + 1) * cosW0);
-    a2 = A + 1 - (A - 1) * cosW0 - twoSqrtA;
-  } else if (band.filter_type === "highPass" || band.filter_type === "highPassFilter") {
-    b0 = (1 + cosW0) * 0.5;
-    b1 = -(1 + cosW0);
-    b2 = (1 + cosW0) * 0.5;
-    a0 = 1 + alpha;
-    a1 = -2 * cosW0;
-    a2 = 1 - alpha;
-  } else if (band.filter_type === "lowPass" || band.filter_type === "lowPassFilter") {
-    b0 = (1 - cosW0) * 0.5;
-    b1 = 1 - cosW0;
-    b2 = (1 - cosW0) * 0.5;
-    a0 = 1 + alpha;
-    a1 = -2 * cosW0;
-    a2 = 1 - alpha;
-  } else {
-    b0 = 1 + alpha * A;
-    b1 = -2 * cosW0;
-    b2 = 1 - alpha * A;
-    a0 = 1 + alpha / A;
-    a1 = -2 * cosW0;
-    a2 = 1 - alpha / A;
-  }
-
-  b0 /= a0;
-  b1 /= a0;
-  b2 /= a0;
-  a1 /= a0;
-  a2 /= a0;
-
-  const w = (2 * Math.PI * f) / SR;
-  const cw = Math.cos(w);
-  const c2w = Math.cos(2 * w);
-  const sw = Math.sin(w);
-  const s2w = Math.sin(2 * w);
-
-  const numRe = b0 + b1 * cw + b2 * c2w;
-  const numIm = -(b1 * sw + b2 * s2w);
-  const denRe = 1 + a1 * cw + a2 * c2w;
-  const denIm = -(a1 * sw + a2 * s2w);
-
-  const mag2 =
-    (numRe * numRe + numIm * numIm) / Math.max(1e-12, denRe * denRe + denIm * denIm);
-  return 10 * Math.log10(Math.max(1e-12, mag2));
 }
 
 function InfoPopoverCard({
@@ -281,6 +196,10 @@ interface MicInitCache {
 
 let micInitCache: MicInitCache | null = null;
 
+export function clearMicInitCache(): void {
+  micInitCache = null;
+}
+
 export default function MicPanel() {
   const [presets, setPresets] = useState<SonarMicPreset[]>(() => micInitCache?.presets ?? []);
   const [settings, setSettings] = useState<MicDspSettings | null>(
@@ -310,10 +229,13 @@ export default function MicPanel() {
   const [selectedBandIdx, setSelectedBandIdx] = useState<number | null>(null);
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const presetWrapRef = useRef<HTMLDivElement | null>(null);
   const settingsRef = useRef<MicDspSettings | null>(settings);
   settingsRef.current = settings;
   const persistSettingsTimerRef = useRef<number | null>(null);
   const pendingSettingsRef = useRef<MicDspSettings | null>(null);
+  const pushSeqRef = useRef(0);
+  const lastDragIpcMsRef = useRef(0);
 
   const [meters, setMeters] = useState<MicMeterSnapshot>({
     running: false,
@@ -501,11 +423,53 @@ export default function MicPanel() {
   }, [inDesktopRuntime]);
 
   useEffect(() => {
+    if (!pickerOpen && !saveModalOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (presetWrapRef.current && !presetWrapRef.current.contains(e.target as Node)) {
+        setPickerOpen(false);
+        setSaveModalOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPickerOpen(false);
+        setSaveModalOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pickerOpen, saveModalOpen]);
+
+  useEffect(() => {
     if (!inDesktopRuntime) return;
     let cancelled = false;
     let metersInFlight = false;
     const unlistenPromise = listen<MicDspSettings>("mic-settings-updated", (ev) => {
-      if (!cancelled) setSettings(ev.payload);
+      if (cancelled) return;
+      if (persistSettingsTimerRef.current !== null) {
+        clearTimeout(persistSettingsTimerRef.current);
+        persistSettingsTimerRef.current = null;
+      }
+      pendingSettingsRef.current = null;
+      settingsRef.current = ev.payload;
+      setSettings(ev.payload);
+      if (micInitCache) {
+        micInitCache = { ...micInitCache, settings: ev.payload };
+      }
+    });
+    const unlistenBackupPromise = listen("backup-restored", () => {
+      if (cancelled) return;
+      if (persistSettingsTimerRef.current !== null) {
+        clearTimeout(persistSettingsTimerRef.current);
+        persistSettingsTimerRef.current = null;
+      }
+      pendingSettingsRef.current = null;
+      micInitCache = null;
+      setInitRetrySeq((n) => n + 1);
     });
     const unlistenDevsPromise = listen("audio-devices-changed", () => {
       if (cancelled) return;
@@ -552,6 +516,7 @@ export default function MicPanel() {
         recoveryNoticeTimerRef.current = null;
       }
       unlistenPromise.then((fn) => fn()).catch(() => {});
+      unlistenBackupPromise.then((fn) => fn()).catch(() => {});
       unlistenDevsPromise.then((fn) => fn()).catch(() => {});
       unlistenRecPromise.then((fn) => fn()).catch(() => {});
     };
@@ -612,9 +577,13 @@ export default function MicPanel() {
   }, []);
 
   const pushSettings = async (next: MicDspSettings, persist = true) => {
+    const seq = ++pushSeqRef.current;
     const prev = settingsRef.current;
     settingsRef.current = next;
     setSettings(next);
+    if (micInitCache) {
+      micInitCache = { ...micInitCache, settings: next };
+    }
     if (persist) {
       if (persistSettingsTimerRef.current !== null) {
         clearTimeout(persistSettingsTimerRef.current);
@@ -637,9 +606,12 @@ export default function MicPanel() {
     try {
       await invoke("update_mic_settings", { settings: next, persist });
     } catch (e) {
-      if (prev) {
+      if (pushSeqRef.current === seq && prev) {
         settingsRef.current = prev;
         setSettings(prev);
+        if (micInitCache) {
+          micInitCache = { ...micInitCache, settings: prev };
+        }
       }
       setError(String(e));
     }
@@ -822,7 +794,28 @@ export default function MicPanel() {
       frequency: nextFreq,
       gain: band.filter_type === "highPass" ? 0 : nextGain,
     };
-    pushSettings({ ...curr, filters: nextFilters }, false);
+    const next: MicDspSettings = { ...curr, filters: nextFilters };
+    const now = Date.now();
+    if (now - lastDragIpcMsRef.current >= 32) {
+      lastDragIpcMsRef.current = now;
+      void pushSettings(next, false);
+    } else {
+      settingsRef.current = next;
+      setSettings(next);
+      pendingSettingsRef.current = next;
+      if (micInitCache) {
+        micInitCache = { ...micInitCache, settings: next };
+      }
+    }
+  };
+
+  const finishEqDrag = () => {
+    if (draggingIdx === null) return;
+    setDraggingIdx(null);
+    const latest = settingsRef.current;
+    if (latest) {
+      void pushSettings(latest, false);
+    }
   };
 
   const waveAmp = meters.running
@@ -905,6 +898,9 @@ export default function MicPanel() {
             }}
             className="bg-[#14171d] border border-white/10 rounded-md px-2.5 py-1.5 text-xs text-zinc-200 max-w-[200px]"
           >
+            {selectedInput && !inputs.some((d) => d.name === selectedInput) && (
+              <option value={selectedInput}>In: {selectedInput} (Disconnected)</option>
+            )}
             {inputs.map((d) => (
               <option key={d.name} value={d.name}>
                 In: {d.name}
@@ -928,6 +924,11 @@ export default function MicPanel() {
             className="bg-[#14171d] border border-white/10 rounded-md px-2.5 py-1.5 text-xs text-zinc-200 max-w-[215px]"
           >
             <option value="None (Metering Only)">Out: Metering Only</option>
+            {selectedOutput &&
+              selectedOutput !== "None (Metering Only)" &&
+              !outputs.some((d) => d.name === selectedOutput) && (
+                <option value={selectedOutput}>Out: {selectedOutput} (Disconnected)</option>
+              )}
             {outputs.map((d) => (
               <option key={d.name} value={d.name}>
                 Out: {d.name}
@@ -1269,7 +1270,7 @@ export default function MicPanel() {
       {/* SONAR TOP ROW: PRESET | FAVORITES (X/9) | TEST */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
         {/* PRESET */}
-        <div className="lg:col-span-4 space-y-1.5 relative">
+        <div ref={presetWrapRef} className="lg:col-span-4 space-y-1.5 relative">
           <div className="flex items-center justify-between text-[10px] font-bold tracking-wider text-zinc-400 uppercase">
             <span className="flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" /> PRESET ({presets.length})
@@ -1732,8 +1733,8 @@ export default function MicPanel() {
             viewBox={`0 0 ${W} ${H}`}
             className="w-full h-[215px] block cursor-crosshair"
             onPointerMove={handleSvgPointerMove}
-            onPointerUp={() => setDraggingIdx(null)}
-            onPointerLeave={() => setDraggingIdx(null)}
+            onPointerUp={finishEqDrag}
+            onPointerCancel={finishEqDrag}
           >
             {[12, 6, 0, -6, -12].map((db) => {
               const y = dbToY(db, H);
@@ -1785,6 +1786,7 @@ export default function MicPanel() {
                   className="cursor-grab active:cursor-grabbing"
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    svgRef.current?.setPointerCapture(e.pointerId);
                     setSelectedBandIdx(idx);
                     setDraggingIdx(idx);
                   }}

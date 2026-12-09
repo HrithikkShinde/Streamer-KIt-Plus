@@ -17,6 +17,18 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatEmote {
+    pub code: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_sticker: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub id: String,
@@ -26,6 +38,14 @@ pub struct ChatMessage {
     pub text: String,
     pub badges: Vec<String>,
     pub timestamp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_type: Option<String>, // "superchat" | "supersticker" | "membership" | "gift_membership" | "sub" | "gift_sub" | "bits" | "raid" | "announcement"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_amount: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emotes: Vec<ChatEmote>,
 }
 
 fn default_true() -> bool {
@@ -294,8 +314,9 @@ impl ChatAggregator {
     pub fn is_message_blocked(&self, msg: &ChatMessage) -> bool {
         let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
         let author_low = msg.author.trim().to_lowercase();
+        let is_alert = msg.event_type.is_some();
 
-        if cfg.filter_hide_bots {
+        if cfg.filter_hide_bots && !is_alert {
             const KNOWN_BOTS: &[&str] = &[
                 "nightbot",
                 "streamelements",
@@ -316,7 +337,7 @@ impl ChatAggregator {
             }
         }
 
-        if cfg.filter_hide_commands && msg.text.trim_start().starts_with('!') {
+        if cfg.filter_hide_commands && !is_alert && msg.text.trim_start().starts_with('!') {
             return true;
         }
 
@@ -343,7 +364,7 @@ impl ChatAggregator {
             return true;
         }
 
-        if cfg.filter_block_caps {
+        if cfg.filter_block_caps && !is_alert {
             let mut alpha = 0usize;
             let mut upper = 0usize;
             for ch in msg.text.chars() {
@@ -571,7 +592,7 @@ async fn run_twitch_irc(
                                                 }
                                                 continue;
                                             }
-                                            if let Some(parsed) = parse_twitch_privmsg(line) {
+                                            if let Some(parsed) = parse_twitch_irc_line(line) {
                                                 let _ = tx.send(parsed);
                                             }
                                         }
@@ -608,10 +629,103 @@ async fn run_twitch_irc(
     }
 }
 
-fn parse_twitch_privmsg(line: &str) -> Option<ChatMessage> {
-    if !line.contains(" PRIVMSG #") {
-        return None;
+fn is_safe_emote_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn unescape_irc_tag_value(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('s') => out.push(' '),
+                Some(':') => out.push(';'),
+                Some('\\') => out.push('\\'),
+                Some('r') => out.push('\r'),
+                Some('n') => out.push('\n'),
+                Some(other) => out.push(other),
+                None => {}
+            }
+        } else {
+            out.push(c);
+        }
     }
+    out
+}
+
+fn push_unique_emote(emotes: &mut Vec<ChatEmote>, emote: ChatEmote) {
+    if !emote.code.is_empty() && !emotes.iter().any(|existing| existing.code == emote.code) {
+        emotes.push(emote);
+    }
+}
+
+fn parse_twitch_emotes_tag(tag_val: &str, raw_text: &str) -> Vec<ChatEmote> {
+    if tag_val.is_empty() || raw_text.is_empty() {
+        return Vec::new();
+    }
+    let chars: Vec<char> = raw_text.chars().collect();
+    let mut emotes = Vec::new();
+    for entry in tag_val.split('/') {
+        let Some((id, ranges)) = entry.split_once(':') else {
+            continue;
+        };
+        if !is_safe_emote_id(id) {
+            continue;
+        }
+        for range in ranges.split(',') {
+            let Some((start_s, end_s)) = range.split_once('-') else {
+                continue;
+            };
+            let (Ok(start), Ok(end)) = (start_s.parse::<usize>(), end_s.parse::<usize>()) else {
+                continue;
+            };
+            if start <= end && end < chars.len() {
+                let code: String = chars[start..=end].iter().collect();
+                if !code.trim().is_empty() {
+                    push_unique_emote(
+                        &mut emotes,
+                        ChatEmote {
+                            code,
+                            url: format!(
+                                "https://static-cdn.jtvnw.net/emoticons/v2/{id}/default/dark/2.0"
+                            ),
+                            is_sticker: false,
+                        },
+                    );
+                    break;
+                }
+            }
+        }
+    }
+    emotes
+}
+
+fn strip_twitch_action_wrapper(raw: &str) -> &str {
+    raw.strip_prefix("\u{0001}ACTION ")
+        .and_then(|s| s.strip_suffix('\u{0001}'))
+        .unwrap_or(raw)
+}
+
+fn parse_irc_badges(tags: &HashMap<&str, &str>) -> Vec<String> {
+    let mut badges = Vec::new();
+    if let Some(b) = tags.get("badges") {
+        for item in b.split(',') {
+            if let Some((name, _)) = item.split_once('/') {
+                if !name.is_empty() {
+                    badges.push(name.to_string());
+                }
+            }
+        }
+    }
+    badges
+}
+
+fn parse_twitch_irc_line(line: &str) -> Option<ChatMessage> {
     let mut tags: HashMap<&str, &str> = HashMap::new();
     let rest = if let Some(stripped) = line.strip_prefix('@') {
         let (tag_str, after) = stripped.split_once(' ')?;
@@ -625,53 +739,270 @@ fn parse_twitch_privmsg(line: &str) -> Option<ChatMessage> {
         line
     };
 
-    let (prefix, msg_part) = rest.split_once(" PRIVMSG #")?;
-    let (_, text) = msg_part.split_once(" :")?;
-
-    let irc_login = prefix
-        .trim()
-        .strip_prefix(':')
-        .and_then(|p| p.split('!').next())
-        .filter(|s| !s.is_empty());
-
-    let author = tags
-        .get("display-name")
-        .copied()
-        .filter(|s| !s.is_empty())
-        .or(irc_login)
-        .unwrap_or("TwitchUser")
-        .to_string();
-    let color = sanitize_hex_color(tags.get("color").copied(), "#9146FF");
-    let id = tags
-        .get("id")
-        .copied()
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| next_fallback_id("tw"));
-
-    let mut badges = Vec::new();
-    if let Some(b) = tags.get("badges") {
-        for item in b.split(',') {
-            if let Some((name, _)) = item.split_once('/') {
-                badges.push(name.to_string());
-            }
+    if let Some((prefix, msg_part)) = rest.split_once(" PRIVMSG #") {
+        let (_, raw_text) = msg_part.split_once(" :")?;
+        let action_unwrapped = strip_twitch_action_wrapper(raw_text);
+        let trimmed_text = action_unwrapped.trim();
+        if trimmed_text.is_empty() {
+            return None;
         }
+
+        let irc_login = prefix
+            .trim()
+            .strip_prefix(':')
+            .and_then(|p| p.split('!').next())
+            .filter(|s| !s.is_empty());
+
+        let author = tags
+            .get("display-name")
+            .copied()
+            .filter(|s| !s.is_empty())
+            .or(irc_login)
+            .unwrap_or("TwitchUser")
+            .to_string();
+        let color = sanitize_hex_color(tags.get("color").copied(), "#9146FF");
+        let id = tags
+            .get("id")
+            .copied()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| next_fallback_id("tw"));
+        let mut badges = parse_irc_badges(&tags);
+        let emotes = tags
+            .get("emotes")
+            .copied()
+            .map(|v| parse_twitch_emotes_tag(v, action_unwrapped))
+            .unwrap_or_default();
+
+        let bits = tags
+            .get("bits")
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&n| n > 0);
+        let (event_type, event_label, event_amount) = if let Some(b) = bits {
+            badges.push("BITS".into());
+            (
+                Some("bits".to_string()),
+                Some(format!("CHEER • {b} BITS")),
+                Some(format!("{b} Bits")),
+            )
+        } else {
+            (None, None, None)
+        };
+
+        return Some(ChatMessage {
+            id,
+            platform: "twitch".into(),
+            author,
+            color,
+            text: trimmed_text.to_string(),
+            badges,
+            timestamp: Utc::now().to_rfc3339(),
+            event_type,
+            event_label,
+            event_amount,
+            emotes,
+        });
     }
 
-    let trimmed_text = text.trim();
-    if trimmed_text.is_empty() {
-        return None;
+    if let Some((_, msg_part)) = rest.split_once(" USERNOTICE #") {
+        let msg_id = tags.get("msg-id").copied().unwrap_or("");
+        if msg_id.is_empty() {
+            return None;
+        }
+        let user_msg_raw = msg_part
+            .split_once(" :")
+            .map(|(_, t)| strip_twitch_action_wrapper(t))
+            .unwrap_or("");
+        let user_msg = user_msg_raw.trim();
+        let system_msg = tags
+            .get("system-msg")
+            .copied()
+            .map(unescape_irc_tag_value)
+            .unwrap_or_default();
+
+        let author = tags
+            .get("display-name")
+            .copied()
+            .filter(|s| !s.is_empty())
+            .or_else(|| tags.get("login").copied().filter(|s| !s.is_empty()))
+            .or_else(|| {
+                tags.get("msg-param-displayName")
+                    .copied()
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("TwitchUser")
+            .to_string();
+        let id = tags
+            .get("id")
+            .copied()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| next_fallback_id("tw-ev"));
+        let mut badges = parse_irc_badges(&tags);
+        let emotes = tags
+            .get("emotes")
+            .copied()
+            .map(|v| parse_twitch_emotes_tag(v, user_msg_raw))
+            .unwrap_or_default();
+
+        let (event_type, event_label, event_amount, fallback_text, fallback_color) = match msg_id {
+            "sub" => {
+                badges.push("SUB".into());
+                let plan_label = match tags.get("msg-param-sub-plan").copied().unwrap_or("") {
+                    "Prime" => "PRIME SUB",
+                    "2000" => "TIER 2 SUB",
+                    "3000" => "TIER 3 SUB",
+                    _ => "NEW SUB",
+                };
+                (
+                    "sub",
+                    plan_label.to_string(),
+                    Some(plan_label.to_string()),
+                    "subscribed to the channel!".to_string(),
+                    "#34D399",
+                )
+            }
+            "resub" => {
+                badges.push("RESUB".into());
+                let months = tags
+                    .get("msg-param-cumulative-months")
+                    .or_else(|| tags.get("msg-param-months"))
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(0);
+                let label = if months > 0 {
+                    format!("RESUB • {months} MO")
+                } else {
+                    "RESUB".to_string()
+                };
+                let amt = if months > 0 {
+                    Some(format!("{months} mo"))
+                } else {
+                    None
+                };
+                (
+                    "sub",
+                    label,
+                    amt,
+                    if months > 0 {
+                        format!("resubscribed for {months} months!")
+                    } else {
+                        "resubscribed to the channel!".to_string()
+                    },
+                    "#34D399",
+                )
+            }
+            "subgift" | "anonsubgift" => {
+                badges.push("GIFT".into());
+                let recipient = tags
+                    .get("msg-param-recipient-display-name")
+                    .copied()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        tags.get("msg-param-recipient-user-name")
+                            .copied()
+                            .filter(|s| !s.is_empty())
+                    })
+                    .unwrap_or("a viewer");
+                (
+                    "gift_sub",
+                    "GIFTED SUB".to_string(),
+                    Some("1 Sub".to_string()),
+                    format!("gifted a subscription to {recipient}!"),
+                    "#E879F9",
+                )
+            }
+            "submysterygift" => {
+                badges.push("GIFT".into());
+                let count = tags
+                    .get("msg-param-mass-gift-count")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(1)
+                    .max(1);
+                let label = if count == 1 {
+                    "GIFTED 1 SUB".to_string()
+                } else {
+                    format!("GIFTED {count} SUBS")
+                };
+                (
+                    "gift_sub",
+                    label,
+                    Some(format!("{count} Subs")),
+                    format!(
+                        "is gifting {count} subscription{} to the community!",
+                        if count == 1 { "" } else { "s" }
+                    ),
+                    "#E879F9",
+                )
+            }
+            "raid" => {
+                badges.push("RAID".into());
+                let viewers = tags
+                    .get("msg-param-viewerCount")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(1);
+                (
+                    "raid",
+                    format!("RAID • {viewers} VIEWERS"),
+                    Some(format!("{viewers} Viewers")),
+                    format!("is raiding with {viewers} viewers!"),
+                    "#38BDF8",
+                )
+            }
+            "giftpaidupgrade" | "primepaidupgrade" | "payforward" | "standardpayforward" => {
+                badges.push("SUB".into());
+                (
+                    "sub",
+                    "SUB UPGRADE".to_string(),
+                    None,
+                    "upgraded their subscription!".to_string(),
+                    "#34D399",
+                )
+            }
+            "announcement" => {
+                badges.push("ANNOUNCEMENT".into());
+                (
+                    "announcement",
+                    "ANNOUNCEMENT".to_string(),
+                    None,
+                    String::new(),
+                    "#818CF8",
+                )
+            }
+            _ => return None,
+        };
+
+        let text = if !user_msg.is_empty() {
+            user_msg.to_string()
+        } else if !system_msg.trim().is_empty() {
+            system_msg.trim().to_string()
+        } else if !fallback_text.is_empty() {
+            fallback_text
+        } else {
+            return None;
+        };
+
+        let color = sanitize_hex_color(tags.get("color").copied(), fallback_color);
+        return Some(ChatMessage {
+            id,
+            platform: "twitch".into(),
+            author,
+            color,
+            text,
+            badges,
+            timestamp: Utc::now().to_rfc3339(),
+            event_type: Some(event_type.into()),
+            event_label: Some(event_label),
+            event_amount,
+            emotes,
+        });
     }
 
-    Some(ChatMessage {
-        id,
-        platform: "twitch".into(),
-        author,
-        color,
-        text: trimmed_text.to_string(),
-        badges,
-        timestamp: Utc::now().to_rfc3339(),
-    })
+    None
+}
+
+#[cfg(test)]
+fn parse_twitch_privmsg(line: &str) -> Option<ChatMessage> {
+    parse_twitch_irc_line(line)
 }
 
 fn build_youtube_target_url(input: &str) -> String {
@@ -947,59 +1278,8 @@ async fn run_youtube_chat(
             let chat_cont = &json["continuationContents"]["liveChatContinuation"];
             if let Some(actions) = chat_cont["actions"].as_array() {
                 for act in actions {
-                    let item = &act["addChatItemAction"]["item"];
-                    let (renderer, is_superchat) =
-                        if item["liveChatTextMessageRenderer"].is_object() {
-                            (&item["liveChatTextMessageRenderer"], false)
-                        } else if item["liveChatPaidMessageRenderer"].is_object() {
-                            (&item["liveChatPaidMessageRenderer"], true)
-                        } else {
-                            continue;
-                        };
-
-                    let author = renderer["authorName"]["simpleText"]
-                        .as_str()
-                        .unwrap_or("YouTubeUser")
-                        .to_string();
-                    let id = renderer["id"]
-                        .as_str()
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| next_fallback_id(platform_tag));
-                    let mut text = String::new();
-                    if is_superchat {
-                        if let Some(amt) = renderer["purchaseAmountText"]["simpleText"].as_str() {
-                            text.push_str(&format!("[{amt}] "));
-                        }
-                    }
-                    if let Some(runs) = renderer["message"]["runs"].as_array() {
-                        for r in runs {
-                            if let Some(t) = r["text"].as_str() {
-                                text.push_str(t);
-                            } else if let Some(em) = r["emoji"]["shortcuts"][0].as_str() {
-                                text.push_str(em);
-                            }
-                        }
-                    }
-                    if !text.is_empty() {
-                        let mut badges = vec![platform_tag.to_uppercase()];
-                        if is_superchat {
-                            badges.push("SUPERCHAT".into());
-                        }
-                        let _ = tx.send(ChatMessage {
-                            id,
-                            platform: platform_tag.into(),
-                            author,
-                            color: if is_superchat {
-                                "#FACC15".into()
-                            } else if platform_tag == "yt-h" {
-                                "#FF4E45".into()
-                            } else {
-                                "#FF8A00".into()
-                            },
-                            text,
-                            badges,
-                            timestamp: Utc::now().to_rfc3339(),
-                        });
+                    if let Some(msg) = parse_youtube_chat_action(act, platform_tag) {
+                        let _ = tx.send(msg);
                     }
                 }
             }
@@ -1041,6 +1321,354 @@ async fn run_youtube_chat(
         tokio::time::sleep(std::time::Duration::from_secs(retry_delay_secs)).await;
         retry_delay_secs = (retry_delay_secs * 2).min(15);
     }
+}
+
+fn sanitize_emote_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 512
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>') || c.is_control())
+    {
+        return None;
+    }
+    let normalized = if let Some(rest) = trimmed.strip_prefix("//") {
+        format!("https://{rest}")
+    } else if trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        return None;
+    };
+    let after_scheme = normalized.strip_prefix("https://")?;
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains(':') {
+        return None;
+    }
+    let host = authority.to_ascii_lowercase();
+    let allowed = matches!(
+        host.as_str(),
+        "yt3.ggpht.com"
+            | "lh3.googleusercontent.com"
+            | "www.youtube.com"
+            | "youtube.com"
+            | "fonts.gstatic.com"
+            | "static-cdn.jtvnw.net"
+            | "cdn.7tv.app"
+            | "cdn.betterttv.net"
+            | "cdn.frankerfacez.com"
+            | "files.kick.com"
+    );
+    if allowed {
+        Some(normalized)
+    } else {
+        None
+    }
+}
+
+fn is_youtube_unicode_emoji_id(emoji_id: &str) -> bool {
+    !emoji_id.is_empty()
+        && !emoji_id.starts_with(':')
+        && !emoji_id.starts_with("UC")
+        && !emoji_id.contains('/')
+        && emoji_id.chars().any(|c| !c.is_ascii())
+}
+
+fn parse_youtube_runs(val: &serde_json::Value) -> (String, Vec<ChatEmote>) {
+    let mut text = String::new();
+    let mut emotes = Vec::new();
+    if let Some(simple) = val["simpleText"].as_str() {
+        text.push_str(simple);
+        return (text, emotes);
+    }
+    if let Some(runs) = val["runs"].as_array() {
+        for r in runs {
+            if let Some(t) = r["text"].as_str() {
+                text.push_str(t);
+            } else if r["emoji"].is_object() {
+                let em = &r["emoji"];
+                let is_custom = em["isCustomEmoji"].as_bool().unwrap_or(false);
+                let emoji_id = em["emojiId"].as_str().unwrap_or("");
+                let shortcut = em["shortcuts"][0].as_str().unwrap_or("");
+                let thumb_url = em["image"]["thumbnails"]
+                    .as_array()
+                    .and_then(|arr| arr.last())
+                    .and_then(|t| t["url"].as_str())
+                    .and_then(sanitize_emote_url);
+
+                if !is_custom && is_youtube_unicode_emoji_id(emoji_id) {
+                    text.push_str(emoji_id);
+                } else if let Some(url) = thumb_url {
+                    let code = if !shortcut.is_empty() {
+                        shortcut.to_string()
+                    } else if !emoji_id.is_empty() {
+                        format!(":{emoji_id}:")
+                    } else {
+                        ":yt_emote:".to_string()
+                    };
+                    text.push_str(&code);
+                    push_unique_emote(
+                        &mut emotes,
+                        ChatEmote {
+                            code,
+                            url,
+                            is_sticker: false,
+                        },
+                    );
+                } else if !shortcut.is_empty() {
+                    text.push_str(shortcut);
+                } else if !emoji_id.is_empty() {
+                    text.push_str(emoji_id);
+                }
+            }
+        }
+    }
+    (text, emotes)
+}
+
+fn extract_youtube_author_badges(renderer: &serde_json::Value, platform_tag: &str) -> Vec<String> {
+    let mut badges = vec![platform_tag.to_uppercase()];
+    if let Some(arr) = renderer["authorBadges"].as_array() {
+        for b in arr {
+            let br = &b["liveChatAuthorBadgeRenderer"];
+            if let Some(icon_type) = br["icon"]["iconType"].as_str() {
+                match icon_type {
+                    "OWNER" => badges.push("broadcaster".into()),
+                    "MODERATOR" => badges.push("moderator".into()),
+                    _ => {}
+                }
+            } else if br["customThumbnail"].is_object() {
+                badges.push("member".into());
+            }
+        }
+    }
+    badges
+}
+
+fn parse_youtube_chat_action(
+    act: &serde_json::Value,
+    platform_tag: &'static str,
+) -> Option<ChatMessage> {
+    let item = &act["addChatItemAction"]["item"];
+    let base_color = if platform_tag == "yt-h" {
+        "#FF4E45"
+    } else {
+        "#FF8A00"
+    };
+
+    if item["liveChatTextMessageRenderer"].is_object() {
+        let renderer = &item["liveChatTextMessageRenderer"];
+        let author = renderer["authorName"]["simpleText"]
+            .as_str()
+            .unwrap_or("YouTubeUser")
+            .to_string();
+        let id = renderer["id"]
+            .as_str()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| next_fallback_id(platform_tag));
+        let (raw_text, emotes) = parse_youtube_runs(&renderer["message"]);
+        let text = raw_text.trim().to_string();
+        if text.is_empty() {
+            return None;
+        }
+        let badges = extract_youtube_author_badges(renderer, platform_tag);
+        return Some(ChatMessage {
+            id,
+            platform: platform_tag.into(),
+            author,
+            color: base_color.into(),
+            text,
+            badges,
+            timestamp: Utc::now().to_rfc3339(),
+            event_type: None,
+            event_label: None,
+            event_amount: None,
+            emotes,
+        });
+    }
+
+    if item["liveChatPaidMessageRenderer"].is_object() {
+        let renderer = &item["liveChatPaidMessageRenderer"];
+        let author = renderer["authorName"]["simpleText"]
+            .as_str()
+            .unwrap_or("YouTubeUser")
+            .to_string();
+        let id = renderer["id"]
+            .as_str()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| next_fallback_id(platform_tag));
+        let amount = renderer["purchaseAmountText"]["simpleText"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let (msg_text, emotes) = parse_youtube_runs(&renderer["message"]);
+        let text = if msg_text.trim().is_empty() {
+            match &amount {
+                Some(a) => format!("Sent a {a} Super Chat!"),
+                None => "Sent a Super Chat!".to_string(),
+            }
+        } else {
+            msg_text.trim().to_string()
+        };
+        let mut badges = extract_youtube_author_badges(renderer, platform_tag);
+        badges.push("SUPERCHAT".into());
+        let label = match &amount {
+            Some(a) => format!("SUPER CHAT • {a}"),
+            None => "SUPER CHAT".to_string(),
+        };
+        return Some(ChatMessage {
+            id,
+            platform: platform_tag.into(),
+            author,
+            color: "#FACC15".into(),
+            text,
+            badges,
+            timestamp: Utc::now().to_rfc3339(),
+            event_type: Some("superchat".into()),
+            event_label: Some(label),
+            event_amount: amount,
+            emotes,
+        });
+    }
+
+    if item["liveChatPaidStickerRenderer"].is_object() {
+        let renderer = &item["liveChatPaidStickerRenderer"];
+        let author = renderer["authorName"]["simpleText"]
+            .as_str()
+            .unwrap_or("YouTubeUser")
+            .to_string();
+        let id = renderer["id"]
+            .as_str()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| next_fallback_id(platform_tag));
+        let amount = renderer["purchaseAmountText"]["simpleText"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let sticker_url = renderer["sticker"]["thumbnails"]
+            .as_array()
+            .and_then(|arr| arr.last())
+            .and_then(|t| t["url"].as_str())
+            .and_then(sanitize_emote_url);
+        let mut emotes = Vec::new();
+        let text = if let Some(url) = sticker_url {
+            let code = ":super_sticker:".to_string();
+            emotes.push(ChatEmote {
+                code: code.clone(),
+                url,
+                is_sticker: true,
+            });
+            code
+        } else {
+            renderer["sticker"]["accessibility"]["accessibilityData"]["label"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| format!("Sent a Super Sticker ({s})"))
+                .unwrap_or_else(|| "Sent a Super Sticker!".to_string())
+        };
+        let mut badges = extract_youtube_author_badges(renderer, platform_tag);
+        badges.push("SUPERSTICKER".into());
+        let label = match &amount {
+            Some(a) => format!("SUPER STICKER • {a}"),
+            None => "SUPER STICKER".to_string(),
+        };
+        return Some(ChatMessage {
+            id,
+            platform: platform_tag.into(),
+            author,
+            color: "#FACC15".into(),
+            text,
+            badges,
+            timestamp: Utc::now().to_rfc3339(),
+            event_type: Some("supersticker".into()),
+            event_label: Some(label),
+            event_amount: amount,
+            emotes,
+        });
+    }
+
+    if item["liveChatMembershipItemRenderer"].is_object() {
+        let renderer = &item["liveChatMembershipItemRenderer"];
+        let author = renderer["authorName"]["simpleText"]
+            .as_str()
+            .unwrap_or("YouTubeUser")
+            .to_string();
+        let id = renderer["id"]
+            .as_str()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| next_fallback_id(platform_tag));
+        let (header_primary, _) = parse_youtube_runs(&renderer["headerPrimaryText"]);
+        let (header_sub, _) = parse_youtube_runs(&renderer["headerSubtext"]);
+        let (msg_text, emotes) = parse_youtube_runs(&renderer["message"]);
+
+        let label = if !header_primary.trim().is_empty() {
+            header_primary.trim().to_uppercase()
+        } else {
+            "NEW MEMBER".to_string()
+        };
+        let text = if !msg_text.trim().is_empty() {
+            msg_text.trim().to_string()
+        } else if !header_sub.trim().is_empty() {
+            header_sub.trim().to_string()
+        } else if !header_primary.trim().is_empty() {
+            header_primary.trim().to_string()
+        } else {
+            "Joined channel memberships!".to_string()
+        };
+        let mut badges = extract_youtube_author_badges(renderer, platform_tag);
+        badges.push("MEMBER".into());
+        return Some(ChatMessage {
+            id,
+            platform: platform_tag.into(),
+            author,
+            color: "#34D399".into(),
+            text,
+            badges,
+            timestamp: Utc::now().to_rfc3339(),
+            event_type: Some("membership".into()),
+            event_label: Some(label),
+            event_amount: None,
+            emotes,
+        });
+    }
+
+    if item["liveChatSponsorshipsGiftPurchaseAnnouncementRenderer"].is_object() {
+        let renderer = &item["liveChatSponsorshipsGiftPurchaseAnnouncementRenderer"];
+        let header = &renderer["header"]["liveChatSponsorshipsHeaderRenderer"];
+        let author = header["authorName"]["simpleText"]
+            .as_str()
+            .unwrap_or("YouTubeUser")
+            .to_string();
+        let id = renderer["id"]
+            .as_str()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| next_fallback_id(platform_tag));
+        let (primary_text, emotes) = parse_youtube_runs(&header["primaryText"]);
+        let text = if !primary_text.trim().is_empty() {
+            primary_text.trim().to_string()
+        } else {
+            "Gifted channel memberships!".to_string()
+        };
+        let mut badges = extract_youtube_author_badges(header, platform_tag);
+        badges.push("GIFT".into());
+        return Some(ChatMessage {
+            id,
+            platform: platform_tag.into(),
+            author,
+            color: "#E879F9".into(),
+            text,
+            badges,
+            timestamp: Utc::now().to_rfc3339(),
+            event_type: Some("gift_membership".into()),
+            event_label: Some("GIFTED MEMBERSHIPS".into()),
+            event_amount: None,
+            emotes,
+        });
+    }
+
+    None
 }
 
 fn extract_between(haystack: &str, start: &str, end: &str) -> Option<String> {
@@ -1211,39 +1839,8 @@ async fn run_kick_chat(
                                                 }
                                                 continue;
                                             }
-                                            if ev_name == "App\\Events\\ChatMessageEvent" {
-                                                if let Some(data_str) = ev["data"].as_str() {
-                                                    if let Ok(data) =
-                                                        serde_json::from_str::<serde_json::Value>(data_str)
-                                                    {
-                                                        let author = data["sender"]["username"]
-                                                            .as_str()
-                                                            .unwrap_or("KickUser")
-                                                            .to_string();
-                                                        let color = sanitize_hex_color(
-                                                            data["sender"]["identity"]["color"]
-                                                                .as_str(),
-                                                            "#53FC18",
-                                                        );
-                                                        let text =
-                                                            data["content"].as_str().unwrap_or("").to_string();
-                                                        let id = data["id"]
-                                                            .as_str()
-                                                            .map(|s| s.to_string())
-                                                            .unwrap_or_else(|| next_fallback_id("kick"));
-                                                        if !text.is_empty() {
-                                                            let _ = tx.send(ChatMessage {
-                                                                id,
-                                                                platform: "kick".into(),
-                                                                author,
-                                                                color,
-                                                                text,
-                                                                badges: vec!["KICK".into()],
-                                                                timestamp: Utc::now().to_rfc3339(),
-                                                            });
-                                                        }
-                                                    }
-                                                }
+                                            if let Some(msg) = parse_kick_pusher_event(&ev) {
+                                                let _ = tx.send(msg);
                                             }
                                         }
                                     }
@@ -1277,6 +1874,209 @@ async fn run_kick_chat(
         }
         tokio::time::sleep(std::time::Duration::from_secs(retry_delay_secs)).await;
         retry_delay_secs = (retry_delay_secs * 2).min(15);
+    }
+}
+
+fn parse_kick_content_emotes(raw: &str) -> (String, Vec<ChatEmote>) {
+    let mut out = String::with_capacity(raw.len());
+    let mut emotes = Vec::new();
+    let mut cursor = raw;
+
+    while let Some(start) = cursor.find("[emote:") {
+        out.push_str(&cursor[..start]);
+        let after_prefix = &cursor[start + 7..];
+        let Some(end_rel) = after_prefix.find(']') else {
+            out.push_str(&cursor[start..]);
+            cursor = "";
+            break;
+        };
+        let inner = &after_prefix[..end_rel];
+        if let Some((id, name)) = inner.split_once(':') {
+            let valid_id = !id.is_empty()
+                && id.len() <= 16
+                && id.bytes().all(|b| b.is_ascii_digit());
+            let valid_name = !name.is_empty()
+                && name.len() <= 64
+                && !name.chars().any(|c| c.is_whitespace() || c == '[' || c == ']');
+            if valid_id && valid_name {
+                if out.chars().last().map(|c| !c.is_whitespace()).unwrap_or(false) {
+                    out.push(' ');
+                }
+                out.push_str(name);
+                let next_rest = &after_prefix[end_rel + 1..];
+                if next_rest
+                    .chars()
+                    .next()
+                    .map(|c| !c.is_whitespace())
+                    .unwrap_or(false)
+                {
+                    out.push(' ');
+                }
+                push_unique_emote(
+                    &mut emotes,
+                    ChatEmote {
+                        code: name.to_string(),
+                        url: format!("https://files.kick.com/emotes/{id}/fullsize"),
+                        is_sticker: false,
+                    },
+                );
+                cursor = next_rest;
+                continue;
+            }
+        }
+        out.push_str(&cursor[start..start + 7 + end_rel + 1]);
+        cursor = &after_prefix[end_rel + 1..];
+    }
+    out.push_str(cursor);
+    (out.trim().to_string(), emotes)
+}
+
+fn parse_kick_pusher_event(ev: &serde_json::Value) -> Option<ChatMessage> {
+    let ev_name = ev["event"].as_str().unwrap_or("");
+    let data_str = ev["data"].as_str()?;
+    let data: serde_json::Value = serde_json::from_str(data_str).ok()?;
+
+    match ev_name {
+        "App\\Events\\ChatMessageEvent" => {
+            let author = data["sender"]["username"]
+                .as_str()
+                .unwrap_or("KickUser")
+                .to_string();
+            let color =
+                sanitize_hex_color(data["sender"]["identity"]["color"].as_str(), "#53FC18");
+            let raw_content = data["content"].as_str().unwrap_or("");
+            let (text, emotes) = parse_kick_content_emotes(raw_content);
+            if text.is_empty() {
+                return None;
+            }
+            let id = data["id"]
+                .as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| next_fallback_id("kick"));
+            let mut badges = vec!["KICK".into()];
+            if let Some(arr) = data["sender"]["identity"]["badges"].as_array() {
+                for b in arr {
+                    if let Some(t) = b["type"].as_str() {
+                        match t {
+                            "broadcaster" => badges.push("broadcaster".into()),
+                            "moderator" => badges.push("moderator".into()),
+                            "vip" => badges.push("vip".into()),
+                            "subscriber" => badges.push("subscriber".into()),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Some(ChatMessage {
+                id,
+                platform: "kick".into(),
+                author,
+                color,
+                text,
+                badges,
+                timestamp: Utc::now().to_rfc3339(),
+                event_type: None,
+                event_label: None,
+                event_amount: None,
+                emotes,
+            })
+        }
+        "App\\Events\\SubscriptionEvent" => {
+            let author = data["username"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("KickUser")
+                .to_string();
+            let months = data["months"].as_u64().unwrap_or(1).max(1);
+            let label = if months > 1 {
+                format!("KICK RESUB • {months} MO")
+            } else {
+                "KICK SUB".to_string()
+            };
+            let text = if months > 1 {
+                format!("subscribed for {months} months!")
+            } else {
+                "just subscribed to the channel!".to_string()
+            };
+            Some(ChatMessage {
+                id: next_fallback_id("kick-sub"),
+                platform: "kick".into(),
+                author,
+                color: "#34D399".into(),
+                text,
+                badges: vec!["KICK".into(), "SUB".into()],
+                timestamp: Utc::now().to_rfc3339(),
+                event_type: Some("sub".into()),
+                event_label: Some(label),
+                event_amount: Some(format!("{months} mo")),
+                emotes: Vec::new(),
+            })
+        }
+        "App\\Events\\GiftedSubscriptionsEvent" => {
+            let author = data["gifter_username"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("KickUser")
+                .to_string();
+            let count = data["gifted_usernames"]
+                .as_array()
+                .map(|a| a.len())
+                .unwrap_or(1)
+                .max(1);
+            let label = if count == 1 {
+                "GIFTED 1 SUB".to_string()
+            } else {
+                format!("GIFTED {count} SUBS")
+            };
+            let text = format!(
+                "gifted {count} subscription{} to the channel!",
+                if count == 1 { "" } else { "s" }
+            );
+            Some(ChatMessage {
+                id: next_fallback_id("kick-gift"),
+                platform: "kick".into(),
+                author,
+                color: "#E879F9".into(),
+                text,
+                badges: vec!["KICK".into(), "GIFT".into()],
+                timestamp: Utc::now().to_rfc3339(),
+                event_type: Some("gift_sub".into()),
+                event_label: Some(label),
+                event_amount: Some(format!("{count} Subs")),
+                emotes: Vec::new(),
+            })
+        }
+        "App\\Events\\StreamHostEvent" | "App\\Events\\ChatroomHostEvent" => {
+            let author = data["host_username"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("KickStreamer")
+                .to_string();
+            let viewers = data["number_viewers"].as_u64().unwrap_or(1);
+            let optional_msg = data["optional_message"]
+                .as_str()
+                .map(str::trim)
+                .unwrap_or("");
+            let text = if !optional_msg.is_empty() {
+                optional_msg.to_string()
+            } else {
+                format!("hosted the stream with {viewers} viewers!")
+            };
+            Some(ChatMessage {
+                id: next_fallback_id("kick-host"),
+                platform: "kick".into(),
+                author,
+                color: "#38BDF8".into(),
+                text,
+                badges: vec!["KICK".into(), "RAID".into()],
+                timestamp: Utc::now().to_rfc3339(),
+                event_type: Some("raid".into()),
+                event_label: Some(format!("HOST • {viewers} VIEWERS")),
+                event_amount: Some(format!("{viewers} Viewers")),
+                emotes: Vec::new(),
+            })
+        }
+        _ => None,
     }
 }
 
@@ -1329,7 +2129,123 @@ mod tests {
     }
 
     #[test]
-    fn sanitizes_untrusted_chat_colors_and_kick_redirect_hosts() {
+    fn twitch_parser_extracts_emotes_bits_and_usernotice_alerts() {
+        let bits_line = "@badges=subscriber/6;bits=500;color=#FF00FF;display-name=Ace;emotes=25:10-14;id=b1 :ace!ace@ace.tmi.twitch.tv PRIVMSG #demo :Cheer500 🔥Kappa";
+        let bits_msg = parse_twitch_irc_line(bits_line).expect("bits msg");
+        assert_eq!(bits_msg.event_type.as_deref(), Some("bits"));
+        assert_eq!(bits_msg.event_label.as_deref(), Some("CHEER • 500 BITS"));
+        assert_eq!(bits_msg.emotes.len(), 1);
+        assert_eq!(bits_msg.emotes[0].code, "Kappa");
+        assert!(bits_msg.emotes[0].url.contains("static-cdn.jtvnw.net/emoticons/v2/25/"));
+
+        let resub_line = "@badges=subscriber/12;color=#00FF00;display-name=LoyalFan;id=r1;msg-id=resub;msg-param-cumulative-months=12;system-msg=LoyalFan\\ssubscribed\\sfor\\s12\\smonths! :tmi.twitch.tv USERNOTICE #demo :Love the stream!";
+        let resub = parse_twitch_irc_line(resub_line).expect("resub msg");
+        assert_eq!(resub.event_type.as_deref(), Some("sub"));
+        assert_eq!(resub.event_label.as_deref(), Some("RESUB • 12 MO"));
+        assert_eq!(resub.text, "Love the stream!");
+
+        let raid_line = "@display-name=RaiderPro;id=raid1;msg-id=raid;msg-param-viewerCount=42;system-msg=42\\sraiders\\sfrom\\sRaiderPro\\shave\\sjoined! :tmi.twitch.tv USERNOTICE #demo";
+        let raid = parse_twitch_irc_line(raid_line).expect("raid msg");
+        assert_eq!(raid.event_type.as_deref(), Some("raid"));
+        assert_eq!(raid.event_label.as_deref(), Some("RAID • 42 VIEWERS"));
+        assert_eq!(raid.text, "42 raiders from RaiderPro have joined!");
+    }
+
+    #[test]
+    fn youtube_parser_handles_unicode_custom_emojis_stickers_and_memberships() {
+        let chat_act = serde_json::json!({
+            "addChatItemAction": {
+                "item": {
+                    "liveChatTextMessageRenderer": {
+                        "id": "yt-1",
+                        "authorName": { "simpleText": "Maya" },
+                        "message": {
+                            "runs": [
+                                { "text": "Hype " },
+                                { "emoji": { "emojiId": "🔥", "shortcuts": [":fire:"], "isCustomEmoji": false } },
+                                { "text": " " },
+                                {
+                                    "emoji": {
+                                        "emojiId": "UC123/em1",
+                                        "shortcuts": [":gg_wave:"],
+                                        "isCustomEmoji": true,
+                                        "image": { "thumbnails": [{ "url": "https://yt3.ggpht.com/abc=w48-h48" }] }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        let msg = parse_youtube_chat_action(&chat_act, "yt-h").expect("yt msg");
+        assert_eq!(msg.text, "Hype 🔥 :gg_wave:");
+        assert_eq!(msg.emotes.len(), 1);
+        assert_eq!(msg.emotes[0].code, ":gg_wave:");
+        assert_eq!(msg.emotes[0].url, "https://yt3.ggpht.com/abc=w48-h48");
+
+        let sticker_act = serde_json::json!({
+            "addChatItemAction": {
+                "item": {
+                    "liveChatPaidStickerRenderer": {
+                        "id": "yt-st-1",
+                        "authorName": { "simpleText": "Supporter" },
+                        "purchaseAmountText": { "simpleText": "$4.99" },
+                        "sticker": { "thumbnails": [{ "url": "//lh3.googleusercontent.com/sticker1" }] }
+                    }
+                }
+            }
+        });
+        let st_msg = parse_youtube_chat_action(&sticker_act, "yt-h").expect("sticker msg");
+        assert_eq!(st_msg.event_type.as_deref(), Some("supersticker"));
+        assert_eq!(st_msg.event_label.as_deref(), Some("SUPER STICKER • $4.99"));
+        assert_eq!(st_msg.emotes.len(), 1);
+        assert!(st_msg.emotes[0].is_sticker);
+        assert_eq!(st_msg.emotes[0].url, "https://lh3.googleusercontent.com/sticker1");
+
+        let gift_act = serde_json::json!({
+            "addChatItemAction": {
+                "item": {
+                    "liveChatSponsorshipsGiftPurchaseAnnouncementRenderer": {
+                        "id": "yt-gift-1",
+                        "header": {
+                            "liveChatSponsorshipsHeaderRenderer": {
+                                "authorName": { "simpleText": "GenerousViewer" },
+                                "primaryText": { "runs": [{ "text": "Gifted 5 Channel memberships" }] }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let g_msg = parse_youtube_chat_action(&gift_act, "yt-v").expect("gift msg");
+        assert_eq!(g_msg.event_type.as_deref(), Some("gift_membership"));
+        assert_eq!(g_msg.text, "Gifted 5 Channel memberships");
+    }
+
+    #[test]
+    fn kick_parser_extracts_emotes_and_subscription_events() {
+        let chat_ev = serde_json::json!({
+            "event": "App\\Events\\ChatMessageEvent",
+            "data": "{\"id\":\"k1\",\"content\":\"yo [emote:37226:KEKW][emote:37226:KEKW]\",\"sender\":{\"username\":\"KickFan\",\"identity\":{\"color\":\"#53FC18\",\"badges\":[{\"type\":\"moderator\"}]}}}"
+        });
+        let msg = parse_kick_pusher_event(&chat_ev).expect("kick chat");
+        assert_eq!(msg.text, "yo KEKW KEKW");
+        assert_eq!(msg.emotes.len(), 1);
+        assert_eq!(msg.emotes[0].url, "https://files.kick.com/emotes/37226/fullsize");
+        assert!(msg.badges.contains(&"moderator".to_string()));
+
+        let gift_ev = serde_json::json!({
+            "event": "App\\Events\\GiftedSubscriptionsEvent",
+            "data": "{\"gifter_username\":\"BigGifter\",\"gifted_usernames\":[\"a\",\"b\",\"c\"]}"
+        });
+        let g_msg = parse_kick_pusher_event(&gift_ev).expect("kick gift");
+        assert_eq!(g_msg.event_type.as_deref(), Some("gift_sub"));
+        assert_eq!(g_msg.event_label.as_deref(), Some("GIFTED 3 SUBS"));
+    }
+
+    #[test]
+    fn sanitizes_untrusted_chat_colors_emote_urls_and_kick_redirect_hosts() {
         let injected = "@badge-info=;badges=;color=red;background:url(https://evil.example);display-name=Mallory;id=msg-3 :m!m@m.tmi.twitch.tv PRIVMSG #streamer :hi";
         let parsed = parse_twitch_privmsg(injected).expect("should parse message");
         assert_eq!(parsed.color, "#9146FF");
@@ -1338,6 +2254,10 @@ mod tests {
         assert_eq!(sanitize_hex_color(Some("#abc"), "#9146FF"), "#abc");
         assert_eq!(sanitize_hex_color(Some("javascript:alert(1)"), "#53FC18"), "#53FC18");
         assert_eq!(sanitize_hex_color(Some("#12345678"), "#53FC18"), "#53FC18");
+
+        assert!(sanitize_emote_url("https://yt3.ggpht.com/emote.png").is_some());
+        assert!(sanitize_emote_url("javascript:alert(1)").is_none());
+        assert!(sanitize_emote_url("https://evil.example/emote.png").is_none());
 
         assert!(is_allowed_kick_host("kick.com"));
         assert!(is_allowed_kick_host("www.kick.com"));

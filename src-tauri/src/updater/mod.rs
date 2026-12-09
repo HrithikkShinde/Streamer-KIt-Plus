@@ -209,9 +209,29 @@ pub fn is_trusted_release_download_url(url: &str) -> bool {
 fn is_trusted_redirect_host(host: &str) -> bool {
     let h = host.to_ascii_lowercase();
     h == "github.com"
+        || h == "api.github.com"
         || h == "objects.githubusercontent.com"
         || h == "release-assets.githubusercontent.com"
         || h == "github-releases.githubusercontent.com"
+}
+
+fn trusted_github_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("Too many redirects while contacting GitHub");
+        }
+        let url = attempt.url();
+        let is_https = url.scheme() == "https";
+        let trusted = url
+            .host_str()
+            .map(is_trusted_redirect_host)
+            .unwrap_or(false);
+        if is_https && trusted {
+            attempt.follow()
+        } else {
+            attempt.error("Blocked redirect to untrusted host")
+        }
+    })
 }
 
 /// Normalizes GitHub release titles (including legacy titles truncated by an unquoted YAML `#`)
@@ -339,6 +359,7 @@ fn prune_stale_installers(update_dir: &std::path::Path) {
 pub async fn check_github_releases() -> Result<UpdateCheckResult, String> {
     let current = current_version_info();
     let client = reqwest::Client::builder()
+        .redirect(trusted_github_redirect_policy())
         .timeout(Duration::from_secs(12))
         .user_agent(format!("StreamerKit/{}", current.current_version))
         .build()
@@ -503,25 +524,8 @@ pub async fn download_and_launch_installer(
         format!("StreamerKit-Setup-{safe_tag}.exe")
     };
 
-    let policy = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 5 {
-            return attempt.error("Too many redirects while downloading update");
-        }
-        let url = attempt.url();
-        let is_https = url.scheme() == "https";
-        let trusted = url
-            .host_str()
-            .map(is_trusted_redirect_host)
-            .unwrap_or(false);
-        if is_https && trusted {
-            attempt.follow()
-        } else {
-            attempt.error("Blocked redirect to untrusted host")
-        }
-    });
-
     let client = reqwest::Client::builder()
-        .redirect(policy)
+        .redirect(trusted_github_redirect_policy())
         .timeout(Duration::from_secs(180))
         .user_agent(format!("StreamerKit/{}", env!("CARGO_PKG_VERSION")))
         .build()
@@ -835,5 +839,18 @@ mod tests {
         assert!(!is_valid_release_tag("../evil"));
         assert!(!is_valid_release_tag("v1.0/../../foo"));
         assert!(!is_valid_release_tag(""));
+    }
+
+    #[test]
+    fn validates_trusted_github_redirect_hosts() {
+        assert!(is_trusted_redirect_host("github.com"));
+        assert!(is_trusted_redirect_host("API.GITHUB.COM"));
+        assert!(is_trusted_redirect_host("objects.githubusercontent.com"));
+        assert!(is_trusted_redirect_host("release-assets.githubusercontent.com"));
+        assert!(is_trusted_redirect_host("github-releases.githubusercontent.com"));
+        assert!(!is_trusted_redirect_host("github.com.evil.example"));
+        assert!(!is_trusted_redirect_host("evil.example"));
+        assert!(!is_trusted_redirect_host("127.0.0.1"));
+        assert!(!is_trusted_redirect_host(""));
     }
 }

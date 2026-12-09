@@ -2,18 +2,27 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   extractTwitchChannelSlug,
   parseTwitchIrcLine,
+  parseKickPusherEvent,
   isChatMessageBlocked,
   getWebSandboxRuntime,
   validateBackupBundleJson,
   validateBackupFolderPath,
 } from "../webRuntime";
 import {
+  isChatAlertEvent,
   isDirectMentionOrSuperChat,
   isMessageMentionOrPriority,
   ensureReadableAuthorColor,
 } from "../chatAudio";
-import { preloadGlobalEmotes, renderTextWithEmotes } from "../emotes";
-import type { ChatConfig, ChatMessage, MicDspSettings, RouterState, UpdateCheckResult } from "../../types";
+import { getChatEventVisual } from "../chatEvents";
+import {
+  isSafeEmoteUrl,
+  preloadGlobalEmotes,
+  renderTextWithEmotes,
+  tokenizeTextWithEmotes,
+} from "../emotes";
+import { biquadMagDb } from "../eqMath";
+import type { ChatConfig, ChatMessage, EqFilterBand, MicDspSettings, RouterState, UpdateCheckResult } from "../../types";
 
 function makeMsg(overrides: Partial<ChatMessage> = {}): ChatMessage {
   return {
@@ -312,16 +321,20 @@ describe("Backup bundle validation & roundtrip", () => {
 
     const seenEvents: string[] = [];
     const u1 = await rt.listen("mic-settings-updated", () => seenEvents.push("mic"));
-    const u2 = await rt.listen("chat-config-updated", () => seenEvents.push("chat"));
-    const u3 = await rt.listen("media-config-updated", () => seenEvents.push("media"));
+    const u2 = await rt.listen("router-state-updated", () => seenEvents.push("router"));
+    const u3 = await rt.listen("chat-config-updated", () => seenEvents.push("chat"));
+    const u4 = await rt.listen("media-config-updated", () => seenEvents.push("media"));
+    const u5 = await rt.listen("backup-restored", () => seenEvents.push("backup"));
     try {
       const exported = await rt.invoke<string>("export_full_backup");
       await rt.invoke("import_full_backup", { backupJson: exported });
-      expect(seenEvents).toEqual(["mic", "chat", "media"]);
+      expect(seenEvents).toEqual(["mic", "router", "chat", "media", "backup"]);
     } finally {
       u1();
       u2();
       u3();
+      u4();
+      u5();
     }
   });
 });
@@ -458,6 +471,189 @@ describe("Tray Volume Mixer window & cross-window sync", () => {
     }
   });
 });
+
+describe("Stream chat alerts & multi-platform emojis/emotes", () => {
+  it("parses Twitch bits, native emotes with Unicode emoji offsets, and USERNOTICE subs/gifts/raids", () => {
+    const bitsLine =
+      "@badges=subscriber/6;bits=500;color=#A855F7;display-name=Ace;emotes=25:10-14;id=b-1 :ace!ace@ace.tmi.twitch.tv PRIVMSG #demo :Cheer500 🔥Kappa";
+    const bitsMsg = parseTwitchIrcLine(bitsLine);
+    expect(bitsMsg?.event_type).toBe("bits");
+    expect(bitsMsg?.event_label).toBe("CHEER • 500 BITS");
+    expect(bitsMsg?.emotes).toEqual([
+      {
+        code: "Kappa",
+        url: "https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/2.0",
+      },
+    ]);
+
+    const resubLine =
+      "@badges=subscriber/12;color=#00FF00;display-name=LoyalFan;id=r-1;msg-id=resub;msg-param-cumulative-months=12;system-msg=LoyalFan\\ssubscribed\\sfor\\s12\\smonths! :tmi.twitch.tv USERNOTICE #demo :Great stream! 🎉";
+    const resub = parseTwitchIrcLine(resubLine);
+    expect(resub?.event_type).toBe("sub");
+    expect(resub?.event_label).toBe("RESUB • 12 MO");
+    expect(resub?.text).toBe("Great stream! 🎉");
+
+    const giftLine =
+      "@display-name=GifterPro;id=g-1;msg-id=submysterygift;msg-param-mass-gift-count=5 :tmi.twitch.tv USERNOTICE #demo";
+    const gift = parseTwitchIrcLine(giftLine);
+    expect(gift?.event_type).toBe("gift_sub");
+    expect(gift?.event_label).toBe("GIFTED 5 SUBS");
+
+    const raidLine =
+      "@display-name=RaiderTV;id=rd-1;msg-id=raid;msg-param-viewerCount=64;system-msg=64\\sraiders\\sfrom\\sRaiderTV\\shave\\sjoined! :tmi.twitch.tv USERNOTICE #demo";
+    const raid = parseTwitchIrcLine(raidLine);
+    expect(raid?.event_type).toBe("raid");
+    expect(raid?.event_label).toBe("RAID • 64 VIEWERS");
+    expect(raid?.text).toBe("64 raiders from RaiderTV have joined!");
+  });
+
+  it("parses Kick adjacent emotes, subscriptions, gifted subs, and hosts", () => {
+    const chat = parseKickPusherEvent({
+      event: "App\\Events\\ChatMessageEvent",
+      data: JSON.stringify({
+        id: "k-1",
+        content: "insane [emote:37226:KEKW][emote:37226:KEKW] 🔥",
+        sender: { username: "KickFan", identity: { color: "#53FC18", badges: [{ type: "vip" }] } },
+      }),
+    });
+    expect(chat?.text).toBe("insane KEKW KEKW 🔥");
+    expect(chat?.emotes).toEqual([
+      { code: "KEKW", url: "https://files.kick.com/emotes/37226/fullsize" },
+    ]);
+    expect(chat?.badges).toContain("vip");
+
+    const sub = parseKickPusherEvent({
+      event: "App\\Events\\SubscriptionEvent",
+      data: JSON.stringify({ username: "NewKickSub", months: 3 }),
+    });
+    expect(sub?.event_type).toBe("sub");
+    expect(sub?.event_label).toBe("KICK RESUB • 3 MO");
+
+    const gift = parseKickPusherEvent({
+      event: "App\\Events\\GiftedSubscriptionsEvent",
+      data: JSON.stringify({ gifter_username: "Generous", gifted_usernames: ["a", "b"] }),
+    });
+    expect(gift?.event_type).toBe("gift_sub");
+    expect(gift?.event_label).toBe("GIFTED 2 SUBS");
+
+    const host = parseKickPusherEvent({
+      event: "App\\Events\\StreamHostEvent",
+      data: JSON.stringify({ host_username: "HostFriend", number_viewers: 30 }),
+    });
+    expect(host?.event_type).toBe("raid");
+    expect(host?.event_label).toBe("HOST • 30 VIEWERS");
+  });
+
+  it("tokenizes adjacent YouTube custom emotes, Kick inline emotes, Super Stickers, and blocks untrusted URLs", () => {
+    expect(isSafeEmoteUrl("https://yt3.ggpht.com/abc=w48-h48")).toBe(
+      "https://yt3.ggpht.com/abc=w48-h48"
+    );
+    expect(isSafeEmoteUrl("//lh3.googleusercontent.com/sticker1")).toBe(
+      "https://lh3.googleusercontent.com/sticker1"
+    );
+    expect(isSafeEmoteUrl("https://evil.example/x.png")).toBeNull();
+    expect(isSafeEmoteUrl("javascript:alert(1)")).toBeNull();
+
+    const ytSegs = tokenizeTextWithEmotes("GG 🔥 :yt_a::yt_b:", [
+      { code: ":yt_a:", url: "https://yt3.ggpht.com/a.png" },
+      { code: ":yt_b:", url: "https://yt3.ggpht.com/b.png" },
+      { code: ":evil:", url: "https://evil.example/evil.png" },
+    ]);
+    expect(ytSegs.filter((s) => s.type === "emote").map((s) => s.value)).toEqual([
+      ":yt_a:",
+      ":yt_b:",
+    ]);
+    expect(ytSegs[0]).toEqual({ type: "text", value: "GG 🔥 " });
+
+    const kickSegs = tokenizeTextWithEmotes("wow [emote:37226:KEKW][emote:123:Pog]");
+    expect(kickSegs.filter((s) => s.type === "emote").map((s) => s.url)).toEqual([
+      "https://files.kick.com/emotes/37226/fullsize",
+      "https://files.kick.com/emotes/123/fullsize",
+    ]);
+
+    const stickerSegs = tokenizeTextWithEmotes(":super_sticker:", [
+      { code: ":super_sticker:", url: "https://lh3.googleusercontent.com/s1", is_sticker: true },
+    ]);
+    expect(stickerSegs).toEqual([
+      {
+        type: "emote",
+        value: ":super_sticker:",
+        url: "https://lh3.googleusercontent.com/s1",
+        isSticker: true,
+      },
+    ]);
+  });
+
+  it("highlights stream alerts for chimes/TTS and prevents caps/command filters from swallowing them", () => {
+    const cfg = makeChatCfg();
+    const alertMsg = makeMsg({
+      text: "LETS GOOOOOO SUB HYPE!!!",
+      event_type: "sub",
+      event_label: "NEW SUB",
+    });
+    expect(isChatAlertEvent(alertMsg)).toBe(true);
+    expect(isDirectMentionOrSuperChat(alertMsg, "AlexStream")).toBe(true);
+    expect(getChatEventVisual(alertMsg)?.label).toBe("NEW SUB");
+    expect(isChatMessageBlocked(alertMsg, cfg)).toBe(false);
+
+    // Explicit blocked words still protect the streamer even inside alerts
+    const abusiveAlert = makeMsg({
+      text: "contains badword here",
+      event_type: "superchat",
+      event_label: "SUPER CHAT • $5.00",
+    });
+    expect(isChatMessageBlocked(abusiveAlert, cfg)).toBe(true);
+  });
+});
+
+describe("EQ biquad DSP parity (eqMath)", () => {
+  const makeBand = (overrides: Partial<EqFilterBand>): EqFilterBand => ({
+    index: 1,
+    enabled: true,
+    filter_type: "peaking",
+    frequency: 1000,
+    gain: 0,
+    q: 0.707,
+    ...overrides,
+  });
+
+  it("matches Rust DSP Q-based lowShelf and highShelf magnitude response accurately", () => {
+    const lowShelf = makeBand({
+      filter_type: "lowShelving",
+      frequency: 200,
+      gain: 6,
+      q: 0.707,
+    });
+    expect(biquadMagDb(lowShelf, 25)).toBeCloseTo(6.0, 0);
+    expect(biquadMagDb(lowShelf, 200)).toBeCloseTo(3.0, 0);
+    expect(Math.abs(biquadMagDb(lowShelf, 10000))).toBeLessThan(0.1);
+
+    const highShelf = makeBand({
+      filter_type: "highShelving",
+      frequency: 4000,
+      gain: -6,
+      q: 0.707,
+    });
+    expect(Math.abs(biquadMagDb(highShelf, 80))).toBeLessThan(0.1);
+    expect(biquadMagDb(highShelf, 4000)).toBeCloseTo(-3.0, 0);
+    expect(biquadMagDb(highShelf, 18000)).toBeLessThan(-5.5);
+  });
+
+  it("handles peaking, highPass, disabled bands, and non-finite inputs safely", () => {
+    const peak = makeBand({ filter_type: "peaking", frequency: 1000, gain: 4.5, q: 1.4 });
+    expect(biquadMagDb(peak, 1000)).toBeCloseTo(4.5, 1);
+    expect(Math.abs(biquadMagDb(peak, 50))).toBeLessThan(0.2);
+
+    const hpf = makeBand({ filter_type: "highPass", frequency: 120, gain: 0, q: 0.707 });
+    expect(biquadMagDb(hpf, 30)).toBeLessThan(-20);
+    expect(Math.abs(biquadMagDb(hpf, 4000))).toBeLessThan(0.1);
+
+    expect(biquadMagDb(makeBand({ enabled: false, gain: 12 }), 1000)).toBe(0);
+    expect(biquadMagDb(makeBand({ frequency: Number.NaN, gain: Number.POSITIVE_INFINITY }), 1000)).toBe(0);
+    expect(biquadMagDb(peak, 0)).toBe(0);
+  });
+});
+
 
 
 

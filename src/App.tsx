@@ -22,8 +22,8 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import MicPanel from "./components/MicPanel";
-import RouterPanel from "./components/RouterPanel";
+import MicPanel, { clearMicInitCache } from "./components/MicPanel";
+import RouterPanel, { clearRouterStateCache } from "./components/RouterPanel";
 import ChatPanel from "./components/ChatPanel";
 import MusicPanel from "./components/MusicPanel";
 import SettingsPanel from "./components/SettingsPanel";
@@ -39,7 +39,9 @@ import type {
   UpdateCheckResult,
 } from "./types";
 import {
+  isChatAlertEvent,
   isDirectMentionOrSuperChat,
+  playAlertChime,
   playHeadphoneChime,
   playMuteBeep,
   speakPrivateWhisperTts,
@@ -158,6 +160,13 @@ export default function App() {
         setActiveTab(target);
       }
     });
+    const unlistenBackup = listen("backup-restored", () => {
+      clearMicInitCache();
+      clearRouterStateCache();
+      if (!cancelled) {
+        refreshFlight();
+      }
+    });
     const unlistenMixerVis = !inDesktopRuntime
       ? listen<boolean>("volume-mixer-visibility", (ev) => {
           if (!cancelled) setWebVolumeMixerOpen(ev.payload);
@@ -186,6 +195,7 @@ export default function App() {
       unlistenRec.then((f) => f()).catch(() => {});
       unlistenStreamer.then((f) => f()).catch(() => {});
       unlistenNav.then((f) => f()).catch(() => {});
+      unlistenBackup.then((f) => f()).catch(() => {});
       unlistenMixerVis.then((f) => f()).catch(() => {});
     };
   }, [canRunRuntime, inDesktopRuntime]);
@@ -237,23 +247,34 @@ export default function App() {
       const quietGapMs = now - lastAnyChatMsgRef.current;
       lastAnyChatMsgRef.current = now;
 
-      if (cfg.sound_enabled && now - lastChimeRef.current >= (cfg.sound_cooldown_ms ?? 2500)) {
+      if (cfg.sound_enabled) {
+        const isAlert = isChatAlertEvent(ev.payload);
         const mode = cfg.sound_mode || "wakeup";
         const isMention = isDirectMentionOrSuperChat(ev.payload, cfg.streamer_name);
+        const cooldownMs = isAlert
+          ? Math.min(600, cfg.sound_cooldown_ms ?? 2500)
+          : cfg.sound_cooldown_ms ?? 2500;
+        const cooldownElapsed = now - lastChimeRef.current >= cooldownMs;
         const shouldChime =
-          mode === "all"
-            ? true
-            : mode === "mentions"
-            ? isMention
-            : quietGapMs >= 20000 || isMention; // "wakeup": only pops after 20s+ of silence or @mention!
+          cooldownElapsed &&
+          (isAlert ||
+            (mode === "all"
+              ? true
+              : mode === "mentions"
+              ? isMention
+              : quietGapMs >= 20000 || isMention));
 
         if (shouldChime) {
           lastChimeRef.current = now;
-          playHeadphoneChime(
-            cfg.sound_style || "soft_pop",
-            cfg.sound_volume ?? 0.45,
-            ev.payload.platform
-          );
+          if (isAlert) {
+            playAlertChime(cfg.sound_volume ?? 0.45);
+          } else {
+            playHeadphoneChime(
+              cfg.sound_style || "soft_pop",
+              cfg.sound_volume ?? 0.45,
+              ev.payload.platform
+            );
+          }
         }
       }
 

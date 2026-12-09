@@ -284,12 +284,18 @@ fn update_app_settings(
 
     if saved.lock_hw_mic_volume {
         let pref_input = state.mic.get_profile().selected_input;
-        let pref_ref = if pref_input.is_empty() {
-            None
-        } else {
-            Some(pref_input.as_str())
-        };
-        let _ = get_or_set_physical_mic_volume(pref_ref, Some(saved.hw_mic_target_pct), false);
+        let target_pct = saved.hw_mic_target_pct;
+        tauri::async_runtime::spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                let pref_ref = if pref_input.is_empty() {
+                    None
+                } else {
+                    Some(pref_input.as_str())
+                };
+                let _ = get_or_set_physical_mic_volume(pref_ref, Some(target_pct), false);
+            })
+            .await;
+        });
     }
 
     Ok(saved)
@@ -443,29 +449,36 @@ fn get_mic_profile(state: State<'_, AppState>) -> PersistedMicProfile {
 }
 
 #[tauri::command]
-fn save_mic_profile_prefs(
+async fn save_mic_profile_prefs(
     state: State<'_, AppState>,
     selected_input: String,
     selected_output: String,
     auto_start_mic: bool,
     favorites: Vec<String>,
-) {
-    state.router.release_if_conflicting_with_mic(&selected_output);
-    state.mic.update_profile_prefs(
-        selected_input.clone(),
-        selected_output,
-        auto_start_mic,
-        favorites,
-    );
-    let cfg = state.app_settings.get();
-    if cfg.lock_hw_mic_volume {
-        let pref_ref = if selected_input.is_empty() {
-            None
-        } else {
-            Some(selected_input.as_str())
-        };
-        let _ = get_or_set_physical_mic_volume(pref_ref, Some(cfg.hw_mic_target_pct), false);
-    }
+) -> Result<(), String> {
+    let mic = state.mic.clone();
+    let router = state.router.clone();
+    let app_settings = state.app_settings.clone();
+    tokio::task::spawn_blocking(move || {
+        router.release_if_conflicting_with_mic(&selected_output);
+        mic.update_profile_prefs(
+            selected_input.clone(),
+            selected_output,
+            auto_start_mic,
+            favorites,
+        );
+        let cfg = app_settings.get();
+        if cfg.lock_hw_mic_volume {
+            let pref_ref = if selected_input.is_empty() {
+                None
+            } else {
+                Some(selected_input.as_str())
+            };
+            let _ = get_or_set_physical_mic_volume(pref_ref, Some(cfg.hw_mic_target_pct), false);
+        }
+    })
+    .await
+    .map_err(|e| format!("Failed to save mic profile preferences: {e}"))
 }
 
 #[tauri::command]
@@ -517,24 +530,31 @@ async fn list_audio_devices() -> Result<(Vec<AudioDeviceInfo>, Vec<AudioDeviceIn
 }
 
 #[tauri::command]
-fn start_mic_engine(
+async fn start_mic_engine(
     state: State<'_, AppState>,
     input_device: Option<String>,
     output_device: Option<String>,
 ) -> Result<(), String> {
-    if let Some(ref out_dev) = output_device {
-        state.router.release_if_conflicting_with_mic(out_dev);
-    }
-    let cfg = state.app_settings.get();
-    state.mic.set_ultra_low_latency(cfg.ultra_low_latency);
-    if cfg.lock_hw_mic_volume {
-        let _ = get_or_set_physical_mic_volume(
-            input_device.as_deref(),
-            Some(cfg.hw_mic_target_pct),
-            false,
-        );
-    }
-    state.mic.start(input_device, output_device)
+    let mic = state.mic.clone();
+    let router = state.router.clone();
+    let app_settings = state.app_settings.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Some(ref out_dev) = output_device {
+            router.release_if_conflicting_with_mic(out_dev);
+        }
+        let cfg = app_settings.get();
+        mic.set_ultra_low_latency(cfg.ultra_low_latency);
+        if cfg.lock_hw_mic_volume {
+            let _ = get_or_set_physical_mic_volume(
+                input_device.as_deref(),
+                Some(cfg.hw_mic_target_pct),
+                false,
+            );
+        }
+        mic.start(input_device, output_device)
+    })
+    .await
+    .map_err(|e| format!("Failed to start AI mic engine: {e}"))?
 }
 
 #[tauri::command]
@@ -1451,16 +1471,22 @@ fn update_chat_config(
         }
     }
     state.chat.save_config(config.clone());
-    if let Some(win) = app.get_webview_window("chat-overlay") {
-        let clickthrough = state
-            .chat
-            .overlay_state
-            .lock()
-            .map(|o| o.clickthrough)
-            .unwrap_or(false);
+    let clickthrough = state
+        .chat
+        .overlay_state
+        .lock()
+        .map(|o| o.clickthrough)
+        .unwrap_or(false);
+    let hide = config.hide_from_capture;
+    let app_hud = app.clone();
+    let _ = app.run_on_main_thread(move || {
         #[cfg(windows)]
-        apply_ghost_hud_win32_flags(&win, config.hide_from_capture, clickthrough);
-    }
+        if let Some(win) = app_hud.get_webview_window("chat-overlay") {
+            apply_ghost_hud_win32_flags(&win, hide, clickthrough);
+        }
+        #[cfg(not(windows))]
+        let _ = (&app_hud, hide, clickthrough);
+    });
     let _ = app.emit("chat-config-updated", &config);
     sync_and_emit_overlay_state(&app, &state.chat);
     config
@@ -1536,22 +1562,84 @@ fn send_test_chat_messages(state: State<'_, AppState>) {
             format!("@{}", name.trim_start_matches('@'))
         }
     };
+    let now_ms = Utc::now().timestamp_millis();
     let samples = vec![
-        ("twitch", "NightOwlTV", "#9146FF", format!("Yo {streamer_tag} that clutch was insane!")),
-        ("yt-h", "TechGamerHD", "#FF4E45", "Watching on horizontal 1440p, audio mix is super clean!".to_string()),
-        ("yt-v", "ShortsViewer99", "#FF8A00", "Found your stream from the YouTube Shorts vertical feed!".to_string()),
-        ("kick", "GreenWave", "#53FC18", "W Ghost HUD — zero screen clutter while gaming!".to_string()),
-    ];
-    for (i, (plat, author, color, text)) in samples.into_iter().enumerate() {
-        state.chat.push_message(ChatMessage {
-            id: format!("test-{}-{}", Utc::now().timestamp_millis(), i),
-            platform: plat.into(),
-            author: author.into(),
-            color: color.into(),
-            text,
-            badges: vec![plat.to_uppercase()],
+        ChatMessage {
+            id: format!("test-{now_ms}-0"),
+            platform: "twitch".into(),
+            author: "NightOwlTV".into(),
+            color: "#9146FF".into(),
+            text: format!("Yo {streamer_tag} that clutch was insane! 🔥 Kappa"),
+            badges: vec!["subscriber".into()],
             timestamp: Utc::now().to_rfc3339(),
-        });
+            event_type: None,
+            event_label: None,
+            event_amount: None,
+            emotes: vec![crate::chat::ChatEmote {
+                code: "Kappa".into(),
+                url: "https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/2.0".into(),
+                is_sticker: false,
+            }],
+        },
+        ChatMessage {
+            id: format!("test-{now_ms}-1"),
+            platform: "twitch".into(),
+            author: "ApexValkyrie".into(),
+            color: "#A855F7".into(),
+            text: "500 bits for that insane ace! Cheer500 🏆".into(),
+            badges: vec!["BITS".into(), "subscriber".into()],
+            timestamp: Utc::now().to_rfc3339(),
+            event_type: Some("bits".into()),
+            event_label: Some("CHEER • 500 BITS".into()),
+            event_amount: Some("500 Bits".into()),
+            emotes: Vec::new(),
+        },
+        ChatMessage {
+            id: format!("test-{now_ms}-2"),
+            platform: "yt-h".into(),
+            author: "TechGamerHD".into(),
+            color: "#FACC15".into(),
+            text: "Keep crushing these ranked matches! 🎉💯".into(),
+            badges: vec!["YT-H".into(), "SUPERCHAT".into()],
+            timestamp: Utc::now().to_rfc3339(),
+            event_type: Some("superchat".into()),
+            event_label: Some("SUPER CHAT • $5.00".into()),
+            event_amount: Some("$5.00".into()),
+            emotes: Vec::new(),
+        },
+        ChatMessage {
+            id: format!("test-{now_ms}-3"),
+            platform: "yt-v".into(),
+            author: "ShortsViewer99".into(),
+            color: "#34D399".into(),
+            text: "Welcome to Channel Memberships! 🙌".into(),
+            badges: vec!["YT-V".into(), "MEMBER".into()],
+            timestamp: Utc::now().to_rfc3339(),
+            event_type: Some("membership".into()),
+            event_label: Some("NEW MEMBER".into()),
+            event_amount: None,
+            emotes: Vec::new(),
+        },
+        ChatMessage {
+            id: format!("test-{now_ms}-4"),
+            platform: "kick".into(),
+            author: "GreenWave".into(),
+            color: "#53FC18".into(),
+            text: "gifted 5 subscriptions! KEKW 🚀".into(),
+            badges: vec!["KICK".into(), "GIFT".into()],
+            timestamp: Utc::now().to_rfc3339(),
+            event_type: Some("gift_sub".into()),
+            event_label: Some("GIFTED 5 SUBS".into()),
+            event_amount: Some("5 Subs".into()),
+            emotes: vec![crate::chat::ChatEmote {
+                code: "KEKW".into(),
+                url: "https://files.kick.com/emotes/37226/fullsize".into(),
+                is_sticker: false,
+            }],
+        },
+    ];
+    for msg in samples {
+        state.chat.push_message(msg);
     }
 }
 
@@ -1709,25 +1797,33 @@ fn import_full_backup(
     }
     state.mic.import_profile(bundle.mic_profile);
     let mic_settings = state.mic.get_profile().settings;
-    let _ = state.router.import_persisted_config(bundle.router_config);
+    let router_state = state.router.import_persisted_config(bundle.router_config);
     let chat_cfg = bundle.chat_config;
     state.chat.save_config(chat_cfg.clone());
-    if let Some(win) = app.get_webview_window("chat-overlay") {
-        let clickthrough = state
-            .chat
-            .overlay_state
-            .lock()
-            .map(|o| o.clickthrough)
-            .unwrap_or(false);
+    let clickthrough = state
+        .chat
+        .overlay_state
+        .lock()
+        .map(|o| o.clickthrough)
+        .unwrap_or(false);
+    let hide_hud = chat_cfg.hide_from_capture;
+    let app_hud = app.clone();
+    let _ = app.run_on_main_thread(move || {
         #[cfg(windows)]
-        apply_ghost_hud_win32_flags(&win, chat_cfg.hide_from_capture, clickthrough);
-    }
+        if let Some(win) = app_hud.get_webview_window("chat-overlay") {
+            apply_ghost_hud_win32_flags(&win, hide_hud, clickthrough);
+        }
+        #[cfg(not(windows))]
+        let _ = (&app_hud, hide_hud, clickthrough);
+    });
     let media_cfg = state.media.update_config(bundle.media_config);
     let _ = app.emit("app-settings-updated", ());
     let _ = app.emit("mic-settings-updated", &mic_settings);
+    let _ = app.emit("router-state-updated", &router_state);
     let _ = app.emit("chat-config-updated", &chat_cfg);
     sync_and_emit_overlay_state(&app, &state.chat);
     let _ = app.emit("media-config-updated", &media_cfg);
+    let _ = app.emit("backup-restored", ());
     Ok(format!(
         "Restored Streamer Kit backup (exported {}).",
         bundle.exported_at
@@ -2018,13 +2114,19 @@ pub fn run() {
                         c.lock_hw_mic_volume = true;
                         let _ = cfg_for_menu.update(c);
                         let sel_in = mic_for_menu.get_profile().selected_input;
-                        let pref = if sel_in.is_empty() {
-                            None
-                        } else {
-                            Some(sel_in.as_str())
-                        };
-                        let _ = get_or_set_physical_mic_volume(pref, Some(80), true);
-                        let _ = app_handle.emit("app-settings-updated", ());
+                        let h = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let pref = if sel_in.is_empty() {
+                                    None
+                                } else {
+                                    Some(sel_in.as_str())
+                                };
+                                let _ = get_or_set_physical_mic_volume(pref, Some(80), true);
+                            })
+                            .await;
+                            let _ = h.emit("app-settings-updated", ());
+                        });
                     }
                     "toggle_bypass" => {
                         let mut s = mic_for_menu
@@ -2082,11 +2184,8 @@ pub fn run() {
                     let mut last_state = initial_tray_state;
                     let mut last_speech_at: Option<Instant> = None;
                     let mut last_main_visible = false;
-                    let mut interval = tokio::time::interval(Duration::from_millis(60));
-                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
                     loop {
-                        interval.tick().await;
                         let next_state = if mic_icon.is_muted() {
                             last_speech_at = None;
                             tray_icon::MicTrayVisualState::Muted
@@ -2127,6 +2226,15 @@ pub fn run() {
                             }
                         }
                         last_main_visible = main_visible;
+
+                        let poll_delay = match next_state {
+                            tray_icon::MicTrayVisualState::LiveIdle
+                            | tray_icon::MicTrayVisualState::Speaking => Duration::from_millis(60),
+                            tray_icon::MicTrayVisualState::Muted
+                            | tray_icon::MicTrayVisualState::Recovering
+                            | tray_icon::MicTrayVisualState::Stopped => Duration::from_millis(250),
+                        };
+                        tokio::time::sleep(poll_delay).await;
                     }
                 });
             }

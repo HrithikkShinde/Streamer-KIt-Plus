@@ -192,6 +192,23 @@ export interface RouterMeterSnapshot {
   stream_cable_active: boolean;
 }
 
+export interface ChatEmote {
+  code: string;
+  url: string;
+  is_sticker?: boolean;
+}
+
+export type ChatEventType =
+  | "superchat"
+  | "supersticker"
+  | "membership"
+  | "gift_membership"
+  | "sub"
+  | "gift_sub"
+  | "bits"
+  | "raid"
+  | "announcement";
+
 export interface ChatMessage {
   id: string;
   platform: "twitch" | "yt-h" | "yt-v" | "kick" | string;
@@ -200,6 +217,10 @@ export interface ChatMessage {
   text: string;
   badges: string[];
   timestamp: string;
+  event_type?: ChatEventType | string | null;
+  event_label?: string | null;
+  event_amount?: string | null;
+  emotes?: ChatEmote[];
 }
 
 export interface ChatConfig {

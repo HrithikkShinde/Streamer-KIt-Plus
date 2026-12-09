@@ -1020,7 +1020,7 @@ impl AudioRouter {
             let mut last_ver = u32::MAX;
             let mut active_stream: Option<cpal::Stream> = None;
 
-            loop {
+            while !router.shutdown.load(Ordering::Relaxed) {
                 if router.preview_error_flag.swap(false, Ordering::SeqCst) {
                     drop(active_stream.take());
                     std::thread::sleep(std::time::Duration::from_millis(600));
@@ -1252,6 +1252,7 @@ impl AudioRouter {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(80));
             }
+            drop(active_stream.take());
         });
     }
 
@@ -1260,7 +1261,7 @@ impl AudioRouter {
             let mut last_ver = u32::MAX;
             let mut active_stream: Option<cpal::Stream> = None;
 
-            loop {
+            while !router.shutdown.load(Ordering::Relaxed) {
                 if router.cable_error_flag.swap(false, Ordering::SeqCst) {
                     drop(active_stream.take());
                     router.cable_active.store(false, Ordering::Relaxed);
@@ -1485,6 +1486,8 @@ impl AudioRouter {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
+            drop(active_stream.take());
+            router.cable_active.store(false, Ordering::Relaxed);
         });
     }
 
@@ -1712,30 +1715,54 @@ impl AudioRouter {
                     router.strip_db_bits[s_idx].store(db.to_bits(), Ordering::Relaxed);
                 }
 
-                let mut live_bytes = Vec::with_capacity(HOP * 4);
-                let mut vod_bytes = Vec::with_capacity(HOP * 4);
-                let mut music_bytes = Vec::with_capacity(HOP * 4);
+                let need_live = router.live_tx.receiver_count() > 0;
+                let need_vod = router.vod_tx.receiver_count() > 0;
+                let need_music = router.music_tx.receiver_count() > 0;
+                let cable_active = router.cable_active.load(Ordering::Relaxed);
+                let need_pcm_out = is_preview || cable_active;
+
+                let mut live_bytes = if need_live {
+                    Vec::with_capacity(HOP * 4)
+                } else {
+                    Vec::new()
+                };
+                let mut vod_bytes = if need_vod {
+                    Vec::with_capacity(HOP * 4)
+                } else {
+                    Vec::new()
+                };
+                let mut music_bytes = if need_music {
+                    Vec::with_capacity(HOP * 4)
+                } else {
+                    Vec::new()
+                };
+                let mut limited_live = [(0.0_f32, 0.0_f32); HOP];
                 let mut live_peak = 0.0_f32;
                 let mut vod_peak = 0.0_f32;
-
-                let need_music = router.music_tx.receiver_count() > 0;
 
                 for f in 0..HOP {
                     let ll = soft_limit(live_mix[f].0);
                     let lr = soft_limit(live_mix[f].1);
                     live_peak = live_peak.max(ll.abs().max(lr.abs()));
-                    let li_l = (ll * 32767.0) as i16;
-                    let li_r = (lr * 32767.0) as i16;
-                    live_bytes.extend_from_slice(&li_l.to_le_bytes());
-                    live_bytes.extend_from_slice(&li_r.to_le_bytes());
+                    if need_pcm_out {
+                        limited_live[f] = (ll, lr);
+                    }
+                    if need_live {
+                        let li_l = (ll * 32767.0) as i16;
+                        let li_r = (lr * 32767.0) as i16;
+                        live_bytes.extend_from_slice(&li_l.to_le_bytes());
+                        live_bytes.extend_from_slice(&li_r.to_le_bytes());
+                    }
 
                     let vl = soft_limit(vod_mix[f].0);
                     let vr = soft_limit(vod_mix[f].1);
                     vod_peak = vod_peak.max(vl.abs().max(vr.abs()));
-                    let vi_l = (vl * 32767.0) as i16;
-                    let vi_r = (vr * 32767.0) as i16;
-                    vod_bytes.extend_from_slice(&vi_l.to_le_bytes());
-                    vod_bytes.extend_from_slice(&vi_r.to_le_bytes());
+                    if need_vod {
+                        let vi_l = (vl * 32767.0) as i16;
+                        let vi_r = (vr * 32767.0) as i16;
+                        vod_bytes.extend_from_slice(&vi_l.to_le_bytes());
+                        vod_bytes.extend_from_slice(&vi_r.to_le_bytes());
+                    }
 
                     if need_music {
                         let ml = soft_limit(music_only_mix[f].0);
@@ -1754,45 +1781,34 @@ impl AudioRouter {
                     .vod_db_bits
                     .store((20.0 * (vod_peak + 1e-5).log10()).to_bits(), Ordering::Relaxed);
 
-                let mut limited_live = [(0.0_f32, 0.0_f32); HOP];
-                let mut limited_peak = 0.0_f32;
-                if is_preview || router.cable_active.load(Ordering::Relaxed) {
-                    for f in 0..HOP {
-                        let ll = soft_limit(live_mix[f].0);
-                        let lr = soft_limit(live_mix[f].1);
-                        limited_peak = limited_peak.max(ll.abs().max(lr.abs()));
-                        limited_live[f] = (ll, lr);
-                    }
-                }
-
                 if is_preview {
                     let prev_pull = router.preview_pull_samples.load(Ordering::Relaxed);
                     if let Ok(mut pq) = router.preview_ring.lock() {
                         push_stereo_with_drift_compensation(
                             &mut pq,
                             &limited_live,
-                            limited_peak,
+                            live_peak,
                             prev_pull,
                         );
                     }
                 }
 
-                if router.cable_active.load(Ordering::Relaxed) {
+                if cable_active {
                     let cable_pull = router.cable_pull_samples.load(Ordering::Relaxed);
                     if let Ok(mut cq) = router.cable_ring.lock() {
                         push_stereo_with_drift_compensation(
                             &mut cq,
                             &limited_live,
-                            limited_peak,
+                            live_peak,
                             cable_pull,
                         );
                     }
                 }
 
-                if router.live_tx.receiver_count() > 0 {
+                if need_live {
                     let _ = router.live_tx.send(Arc::new(live_bytes));
                 }
-                if router.vod_tx.receiver_count() > 0 {
+                if need_vod {
                     let _ = router.vod_tx.send(Arc::new(vod_bytes));
                 }
                 if need_music {
@@ -2503,6 +2519,7 @@ fn apply_windows_session_volumes(
         return;
     }
     let self_pid = std::process::id();
+    let mut pid_app_key_cache: HashMap<u32, Option<String>> = HashMap::new();
 
     unsafe {
         let _com_guard = ComMtaGuard::init();
@@ -2545,9 +2562,14 @@ fn apply_windows_session_volumes(
                     if app_key_targets.is_empty() {
                         return None;
                     }
-                    let exe = resolve_exe_name(pid)?;
-                    let (app_key, _) = canonical_app_info(&exe)?;
-                    app_key_targets.get(&app_key).copied()
+                    let cached_key = pid_app_key_cache.entry(pid).or_insert_with(|| {
+                        let exe = resolve_exe_name(pid)?;
+                        let (app_key, _) = canonical_app_info(&exe)?;
+                        Some(app_key)
+                    });
+                    cached_key
+                        .as_deref()
+                        .and_then(|k| app_key_targets.get(k).copied())
                 });
                 if let Some((volume, muted)) = matched {
                     if let Ok(sav) = ctrl.cast::<ISimpleAudioVolume>() {

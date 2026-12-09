@@ -140,17 +140,19 @@ function MiniVerticalFader({
     <div className="flex flex-col items-center gap-1.5 select-none">
       {/* Numeric readout */}
       <div className="h-4 flex items-center justify-center gap-1 font-mono tabular-nums text-[11px] font-semibold">
-        {lockedByIem && (
+        {lockedByIem ? (
           <span
-            title="Locked at 100% by Discord IEM Pad — adjust IEM Pad in Full Mixer"
-            className="text-emerald-300"
+            title="Locked at 100% by Discord IEM Pad so screen share stays loud — adjust IEM Pad in Full Mixer to lower ear volume"
+            className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded bg-emerald-500/15 border border-emerald-400/35 text-[9.5px] text-emerald-300"
           >
             <Lock className="w-2.5 h-2.5" />
+            IEM
+          </span>
+        ) : (
+          <span className={muted ? "text-rose-400" : "text-zinc-200"}>
+            {muted ? "Mute" : `${pct}%`}
           </span>
         )}
-        <span className={muted ? "text-rose-400" : "text-zinc-200"}>
-          {muted ? "Mute" : `${pct}%`}
-        </span>
       </div>
 
       {/* Vertical track + embedded live level bar (inspired by classic Windows Volume Mixer) */}
@@ -163,6 +165,11 @@ function MiniVerticalFader({
         aria-valuemax={100}
         aria-valuenow={pct}
         aria-orientation="vertical"
+        title={
+          lockedByIem
+            ? "Windows volume locked at 100% while Discord IEM Pad is active (saved level applies when IEM Pad is turned off)"
+            : `${ariaLabel}: ${muted ? "Muted" : `${pct}%`}`
+        }
         onKeyDown={(e) => {
           const step = e.shiftKey ? 0.01 : 0.05;
           if (e.key === "ArrowUp" || e.key === "ArrowRight") {

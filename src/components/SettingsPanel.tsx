@@ -167,6 +167,7 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
   const countdownIntervalRef = useRef<number | null>(null);
   const hwVolTimerRef = useRef<number | null>(null);
   const pendingHwVolRef = useRef<number | null>(null);
+  const cfgSeqRef = useRef(0);
   const onUpdateAvailableRef = useRef(onUpdateAvailable);
   onUpdateAvailableRef.current = onUpdateAvailable;
 
@@ -314,8 +315,10 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
       ])
         .then(([m, sm]) => {
           if (!cancelled) {
-            hwMicCache = m;
-            setHwMic(m);
+            if (pendingHwVolRef.current === null) {
+              hwMicCache = m;
+              setHwMic(m);
+            }
             if (sm) setStreamerStatus(sm);
           }
         })
@@ -353,6 +356,7 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
   }, [inDesktopRuntime]);
 
   const pushCfg = async (next: AppGlobalSettings) => {
+    const seq = ++cfgSeqRef.current;
     const prev = cfg;
     setErrorBanner(null);
     settingsCache = next;
@@ -361,12 +365,15 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
       const saved = await invoke<AppGlobalSettings>("update_app_settings", {
         settings: next,
       });
+      if (cfgSeqRef.current !== seq) return;
       settingsCache = saved;
       setCfg(saved);
       invoke<HwMicStatus>("get_hw_mic_status")
         .then((m) => {
-          hwMicCache = m;
-          setHwMic(m);
+          if (pendingHwVolRef.current === null) {
+            hwMicCache = m;
+            setHwMic(m);
+          }
         })
         .catch(() => {});
       setSavedBanner(true);
@@ -376,7 +383,7 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
         setSavedBanner(false);
       }, 1400);
     } catch (e) {
-      if (prev) {
+      if (cfgSeqRef.current === seq && prev) {
         settingsCache = prev;
         setCfg(prev);
       }

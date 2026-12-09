@@ -111,6 +111,7 @@ pub struct MediaMonitor {
     pub overlay_tx: broadcast::Sender<MediaOverlayPayload>,
     pub config: Arc<Mutex<MediaConfig>>,
     shutdown: Arc<AtomicBool>,
+    polling_started: Arc<AtomicBool>,
 }
 
 impl MediaMonitor {
@@ -129,6 +130,7 @@ impl MediaMonitor {
             overlay_tx,
             config: Arc::new(Mutex::new(loaded_cfg)),
             shutdown: Arc::new(AtomicBool::new(false)),
+            polling_started: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -177,14 +179,29 @@ impl MediaMonitor {
     }
 
     pub fn start_polling(&self) {
+        if self
+            .polling_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
         self.shutdown.store(false, Ordering::SeqCst);
         let current = self.current.clone();
         let tx = self.tx.clone();
         let overlay_tx = self.overlay_tx.clone();
         let config = self.config.clone();
         let shutdown = self.shutdown.clone();
+        let polling_started = self.polling_started.clone();
 
         std::thread::spawn(move || {
+            struct PollingGuard(Arc<AtomicBool>);
+            impl Drop for PollingGuard {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::SeqCst);
+                }
+            }
+            let _guard = PollingGuard(polling_started);
             run_media_poll_loop(current, tx, overlay_tx, config, shutdown);
         });
     }
@@ -192,6 +209,22 @@ impl MediaMonitor {
     pub fn stop_polling(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
     }
+}
+
+/// Computes normalized `(position_secs, duration_secs)` from Windows GSMTC 100ns ticks,
+/// properly subtracting non-zero `StartTime` offsets used by browser/live streams.
+pub fn compute_timeline_secs(start_100ns: i64, pos_100ns: i64, end_100ns: i64) -> (f64, f64) {
+    let start = start_100ns.max(0) as f64 / 10_000_000.0;
+    let end = end_100ns.max(0) as f64 / 10_000_000.0;
+    let pos = pos_100ns.max(0) as f64 / 10_000_000.0;
+    let duration = (end - start).max(0.0);
+    let relative_pos = (pos - start).max(0.0);
+    let clamped_pos = if duration > 0.0 {
+        relative_pos.min(duration)
+    } else {
+        relative_pos
+    };
+    (clamped_pos, duration)
 }
 
 fn classify_platform(app_id: &str, title: &str, artist: &str, album: &str) -> String {
@@ -413,15 +446,10 @@ fn poll_gsmtc(
     let (position_secs, duration_secs) = session
         .GetTimelineProperties()
         .map(|tl| {
-            let pos = tl
-                .Position()
-                .map(|d| d.Duration as f64 / 10_000_000.0)
-                .unwrap_or(0.0);
-            let end = tl
-                .EndTime()
-                .map(|d| d.Duration as f64 / 10_000_000.0)
-                .unwrap_or(0.0);
-            (pos.max(0.0), end.max(0.0))
+            let start = tl.StartTime().map(|d| d.Duration).unwrap_or(0);
+            let pos = tl.Position().map(|d| d.Duration).unwrap_or(0);
+            let end = tl.EndTime().map(|d| d.Duration).unwrap_or(0);
+            compute_timeline_secs(start, pos, end)
         })
         .unwrap_or((0.0, 0.0));
 
@@ -499,7 +527,7 @@ fn run_media_poll_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::{sanitize_media_config, MediaConfig};
+    use super::{compute_timeline_secs, sanitize_media_config, MediaConfig};
 
     #[test]
     fn sanitizes_untrusted_media_config_enums() {
@@ -520,5 +548,28 @@ mod tests {
         sanitize_media_config(&mut valid);
         assert_eq!(valid.filter_mode, "spotify");
         assert_eq!(valid.theme, "vinyl");
+    }
+
+    #[test]
+    fn normalizes_timeline_with_nonzero_start_offset() {
+        let tick = 10_000_000i64;
+        // Standard track starting at 0s, pos 42s, end 180s
+        let (pos, dur) = compute_timeline_secs(0, 42 * tick, 180 * tick);
+        assert!((pos - 42.0).abs() < 1e-6);
+        assert!((dur - 180.0).abs() < 1e-6);
+
+        // Browser stream starting at 100s, pos 145s, end 340s -> 45s / 240s
+        let (pos2, dur2) = compute_timeline_secs(100 * tick, 145 * tick, 340 * tick);
+        assert!((pos2 - 45.0).abs() < 1e-6);
+        assert!((dur2 - 240.0).abs() < 1e-6);
+
+        // Overshoot clamps cleanly to duration; underflow clamps to 0
+        let (pos3, dur3) = compute_timeline_secs(10 * tick, 999 * tick, 110 * tick);
+        assert!((pos3 - 100.0).abs() < 1e-6);
+        assert!((dur3 - 100.0).abs() < 1e-6);
+
+        let (pos4, dur4) = compute_timeline_secs(50 * tick, 10 * tick, 200 * tick);
+        assert!((pos4 - 0.0).abs() < 1e-6);
+        assert!((dur4 - 150.0).abs() < 1e-6);
     }
 }
