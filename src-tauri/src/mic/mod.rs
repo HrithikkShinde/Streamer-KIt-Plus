@@ -18,6 +18,23 @@ const DSP_SAMPLE_RATE: f32 = 48000.0;
 const LOOKAHEAD_SAMPLES: usize = 96; // 2.0 ms @ 48 kHz (tight ultra-low latency!)
 const LIMITER_LOOKAHEAD: usize = 48; // 1.0 ms @ 48 kHz
 
+// Voice Gate & Onset Responsiveness Constants (10 ms frame cadence @ 48 kHz)
+const SPEECH_HOLD_FRAMES: u32 = 16; // 160 ms phrase bridge (bridges 140 ms inter-word gaps without lingering tail)
+const GATE_OPEN_VAD_THRESHOLD: f32 = 0.30;
+const GATE_OPEN_PRIM_THRESHOLD: f32 = 0.34;
+const GATE_STRONG_ONSET_VAD: f32 = 0.55;
+const GATE_STRONG_ONSET_PRIM: f32 = 0.50;
+const GATE_HOLD_VAD_THRESHOLD: f32 = 0.25;
+const GATE_HOLD_PRIM_THRESHOLD: f32 = 0.28;
+const GATE_FRICATIVE_LSNR_DB: f32 = 6.0; // Requires strong close-mic SNR; never re-triggers on quiet room decay
+const GATE_ATTACK_SEC: f32 = 0.0015; // 1.5 ms click-free attack (matches 2 ms lookahead)
+const GATE_RELEASE_SEC: f32 = 0.022; // 22 ms crisp broadcast release (~65 ms to -26 dB)
+const GATE_CLOSED_FLOOR_GAIN: f32 = 0.0006; // ~-64 dB floor when gated closed
+const NOISE_FLOOR_MIN_RMS: f32 = 0.00005;
+const NOISE_FLOOR_MAX_RMS: f32 = 0.008; // Cap at -42 dBFS so voice tails/room noise never poison auto-threshold
+const BURST_ENV_DECAY: f32 = 0.985; // ~1 s recovery from transient OS scheduling spikes
+const BURST_ENV_SMOOTH: f32 = 1.0 - BURST_ENV_DECAY;
+
 #[cfg(windows)]
 fn boost_realtime_audio_thread() {
     use windows::Win32::System::Threading::{
@@ -801,7 +818,7 @@ impl MicDspProcessor {
         // (Hush is used strictly as sidechain confidence — never splices 16kHz audio or cuts sustained vowels!)
         let mut clean_buf = [0.0_f32; FRAME_SIZE];
         let mut df_lsnr_cur = -15.0_f32;
-        let (aligned_vad, aligned_prim, lsnr_db) =
+        let (aligned_vad, aligned_prim, onset_vad, onset_prim, lsnr_db) =
             if use_deepfilter && self.df_tract.ch > 0 && self.df_tract.hop_size >= FRAME_SIZE {
                 if let Ok(lsnr) = self.df_tract.process(self.df_in.view(), self.df_out.view_mut())
                 {
@@ -811,65 +828,65 @@ impl MicDspProcessor {
                     let s = self.df_out[[0, i]];
                     clean_buf[i] = if s.is_finite() { s } else { 0.0 };
                 }
-            let av = self.vad_hist[0];
-            self.vad_hist = [self.vad_hist[1], raw_vad];
-            // Hush already has 10ms internal lookahead -> +10ms = exact 20ms 1:1 alignment with DeepFilterNet3!
-            let ap = self.prim_10ms;
-            self.prim_10ms = raw_prim;
-            let al = self.lsnr_10ms;
-            self.lsnr_10ms = raw_hush_lsnr;
-            (av, ap, df_lsnr_cur.max(al))
-        } else {
-            for i in 0..FRAME_SIZE {
-                let aligned_raw = self.raw_align_buf[self.raw_align_idx];
-                self.raw_align_buf[self.raw_align_idx] = declicked_buf[i];
-                self.raw_align_idx = (self.raw_align_idx + 1) % FRAME_SIZE;
-                let r_sample = rnn_out[i] / 32767.0;
-                clean_buf[i] = if ai_on {
-                    aligned_raw * (1.0 - ai_mix) + r_sample * ai_mix
-                } else if cfg.noise_reduction.enabled && cfg.noise_reduction.background > 0.01 {
-                    let bg = (cfg.noise_reduction.background * 0.88).clamp(0.0, 0.92);
-                    aligned_raw * (1.0 - bg) + r_sample * bg
-                } else {
-                    aligned_raw
-                };
-            }
-            (raw_vad, raw_prim, raw_hush_lsnr)
-        };
+                let av = self.vad_hist[0];
+                let vad_ahead_10ms = self.vad_hist[1];
+                self.vad_hist = [vad_ahead_10ms, raw_vad];
+                // Hush already has 10ms internal lookahead -> +10ms = exact 20ms 1:1 alignment with DeepFilterNet3!
+                let ap = self.prim_10ms;
+                self.prim_10ms = raw_prim;
+                let al = self.lsnr_10ms;
+                self.lsnr_10ms = raw_hush_lsnr;
+                // Zero-latency AI lookahead: RNNoise (`vad_ahead_10ms`, `raw_vad`) and Hush (`raw_prim`)
+                // already see 10-20ms ahead of DeepFilterNet3's STFT output, allowing instant word-start
+                // gate opening on soft initial consonants without opening on clicks or silence!
+                let ov = av.max(vad_ahead_10ms).max(raw_vad);
+                let op = ap.max(raw_prim);
+                (av, ap, ov, op, df_lsnr_cur.max(al))
+            } else {
+                for i in 0..FRAME_SIZE {
+                    let aligned_raw = self.raw_align_buf[self.raw_align_idx];
+                    self.raw_align_buf[self.raw_align_idx] = declicked_buf[i];
+                    self.raw_align_idx = (self.raw_align_idx + 1) % FRAME_SIZE;
+                    let r_sample = rnn_out[i] / 32767.0;
+                    clean_buf[i] = if ai_on {
+                        aligned_raw * (1.0 - ai_mix) + r_sample * ai_mix
+                    } else if cfg.noise_reduction.enabled && cfg.noise_reduction.background > 0.01 {
+                        let bg = (cfg.noise_reduction.background * 0.88).clamp(0.0, 0.92);
+                        aligned_raw * (1.0 - bg) + r_sample * bg
+                    } else {
+                        aligned_raw
+                    };
+                }
+                (raw_vad, raw_prim, raw_vad, raw_prim, raw_hush_lsnr)
+            };
 
         self.last_vad_prob = aligned_vad;
         self.last_primary_prob = aligned_prim;
         self.last_lsnr_db = lsnr_db;
         self.primary_prob_smooth += 0.25 * (aligned_prim - self.primary_prob_smooth);
 
-        // Inclusive Primary-Voice Continuity Detector: catches vowels, 'm'/'n' nasals, AND unvoiced 's'/'st'
-        // consonants so continuous speaking NEVER drops out, while distant < -42dB room residue is ignored!
         let mut frame_sq = 0.0_f32;
         for &s in &clean_buf {
             frame_sq += s * s;
         }
         let frame_rms_db = 20.0 * ((frame_sq / FRAME_SIZE as f32).sqrt() + 1e-7).log10();
 
-        // Asymmetric Studio Voice Hysteresis:
-        //  1) STRICT CLOSE-MIC OPEN (from silence): requires >= -32 dBFS + strong VAD & Hush primary voice,
-        //     so distant voices in the kitchen (-35..-48 dBFS), clicks, and table knocks NEVER open the gate!
-        //  2) EFFORTLESS CONTINUOUS HOLD (while speaking): once open, refreshes a 300ms conversational bridge
-        //     on vowels, 'm'/'n' nasals, AND unvoiced 's'/'t' consonants (>= -36 dBFS) so speech NEVER cuts out!
         let post_floor_db = 20.0 * (self.noise_floor_rms + 1e-7).log10();
-        let adaptive_start_db = (post_floor_db + 12.0).clamp(-47.0, -35.0);
-
-        // Require actual AI voice confidence (VAD or Hush Primary-Speaker) to OPEN from silence
-        // so loud mechanical keystrokes/clicks with high LSNR can NEVER open the gate!
-        let strong_close_voice_start = frame_rms_db >= adaptive_start_db
-            && (aligned_vad > 0.42 || aligned_prim > 0.42);
-
-        let continuing_own_speech = self.hysteresis_open
-            && frame_rms_db >= (adaptive_start_db - 6.0)
-            && (aligned_vad > 0.20 || aligned_prim > 0.22 || df_lsnr_cur > -1.0);
+        let (strong_close_voice_start, continuing_own_speech) = evaluate_voice_gate_frame(
+            frame_rms_db,
+            post_floor_db,
+            &cfg.noise_gate,
+            self.hysteresis_open,
+            aligned_vad,
+            aligned_prim,
+            onset_vad,
+            onset_prim,
+            df_lsnr_cur,
+        );
 
         if strong_close_voice_start || continuing_own_speech {
             self.hysteresis_open = true;
-            self.speech_hold_frames = 28; // 280ms seamless phrase bridge — zero mid-sentence voice cutting!
+            self.speech_hold_frames = SPEECH_HOLD_FRAMES;
         } else if self.speech_hold_frames > 0 {
             self.speech_hold_frames -= 1;
             if self.speech_hold_frames == 0 && cfg.noise_gate.speech_only {
@@ -877,6 +894,9 @@ impl MicDspProcessor {
             }
         }
         let speech_active = self.speech_hold_frames > 0;
+        let gate_attack_coeff = 1.0 - (-1.0 / (GATE_ATTACK_SEC * DSP_SAMPLE_RATE)).exp();
+        let gate_release_coeff = 1.0 - (-1.0 / (GATE_RELEASE_SEC * DSP_SAMPLE_RATE)).exp();
+        let quiet_for_floor_adapt = !speech_active && aligned_vad < 0.15 && raw_vad < 0.20;
 
         for i in 0..FRAME_SIZE {
             let mut s = clean_buf[i];
@@ -886,7 +906,7 @@ impl MicDspProcessor {
                 s = self.lr4_hpf2.process(self.lr4_hpf1.process(s));
             }
 
-            // --- STAGE 3: Smooth Conversational Downward Expander (never chops active speech!) ---
+            // --- STAGE 3: Fast-Onset, Crisp-Release Conversational Voice Gate ---
             let vocal_band = self.sc_lpf.process(self.sc_hpf.process(s));
             let abs_vb = vocal_band.abs();
             let env_c = if abs_vb > self.speech_env { 0.015 } else { 0.0010 };
@@ -903,9 +923,11 @@ impl MicDspProcessor {
                 self.near_voice_peak_db = self.near_voice_peak_db.clamp(-28.0, -6.0);
             }
 
-            if !speech_active && env_db < self.near_voice_peak_db - 22.0 {
+            if quiet_for_floor_adapt && env_db < self.near_voice_peak_db - 22.0 {
                 self.noise_floor_rms += 0.0005 * (self.speech_env - self.noise_floor_rms);
-                self.noise_floor_rms = self.noise_floor_rms.clamp(0.00005, 0.03);
+                self.noise_floor_rms = self
+                    .noise_floor_rms
+                    .clamp(NOISE_FLOOR_MIN_RMS, NOISE_FLOOR_MAX_RMS);
             }
 
             let floor_db = 20.0 * (self.noise_floor_rms + 1e-7).log10();
@@ -918,11 +940,11 @@ impl MicDspProcessor {
 
             if cfg.noise_gate.enabled {
                 let open_thresh_db = if cfg.noise_gate.auto_enabled {
-                    (floor_db + cfg.noise_gate.auto_offset_db.max(11.0)).clamp(-46.0, -32.0)
+                    (floor_db + cfg.noise_gate.auto_offset_db.max(9.0)).clamp(-50.0, -36.0)
                 } else {
                     cfg.noise_gate.threshold_db
                 };
-                let close_thresh_db = open_thresh_db - 6.0;
+                let close_thresh_db = open_thresh_db - 5.0;
 
                 if self.hysteresis_open {
                     if env_db < close_thresh_db && !speech_active {
@@ -943,16 +965,20 @@ impl MicDspProcessor {
 
                 let target_gain = if is_open {
                     1.0
+                } else if cfg.noise_gate.speech_only {
+                    // AI confirmed speech ended and hold expired: smoothly ramp straight to floor
+                    // instead of stalling on slowly decaying vocal-band envelope!
+                    GATE_CLOSED_FLOOR_GAIN
                 } else {
                     let under_db = (close_thresh_db - env_db).max(0.5);
                     let exp_atten_db = (under_db * 3.5).min(64.0);
-                    10.0_f32.powf(-exp_atten_db / 20.0).max(0.0006)
+                    10.0_f32.powf(-exp_atten_db / 20.0).max(GATE_CLOSED_FLOOR_GAIN)
                 };
 
                 let g_coeff = if target_gain > self.gate_gain {
-                    1.0 - (-1.0 / (0.0025 * DSP_SAMPLE_RATE)).exp()
+                    gate_attack_coeff
                 } else {
-                    1.0 - (-1.0 / (0.055 * DSP_SAMPLE_RATE)).exp()
+                    gate_release_coeff
                 };
                 self.gate_gain += g_coeff * (target_gain - self.gate_gain);
                 x *= self.gate_gain;
@@ -1195,17 +1221,60 @@ impl LinearResampler {
     }
 }
 
+/// Evaluates per-frame close-mic voice onset and continuation with zero-latency AI lookahead.
+/// Returns `(strong_close_voice_start, continuing_own_speech)`.
+#[allow(clippy::too_many_arguments)]
+fn evaluate_voice_gate_frame(
+    frame_rms_db: f32,
+    post_floor_db: f32,
+    gate_cfg: &NoiseGateConfig,
+    hysteresis_open: bool,
+    aligned_vad: f32,
+    aligned_prim: f32,
+    onset_vad: f32,
+    onset_prim: f32,
+    df_lsnr_cur: f32,
+) -> (bool, bool) {
+    let adaptive_start_db = if gate_cfg.auto_enabled {
+        (post_floor_db + 10.0).clamp(-50.0, -38.0)
+    } else {
+        gate_cfg.threshold_db.clamp(-65.0, -20.0)
+    };
+
+    let strong_ai_onset =
+        onset_vad >= GATE_STRONG_ONSET_VAD || onset_prim >= GATE_STRONG_ONSET_PRIM;
+    let ai_voice_onset =
+        onset_vad >= GATE_OPEN_VAD_THRESHOLD || onset_prim >= GATE_OPEN_PRIM_THRESHOLD;
+
+    // Require actual AI voice confidence to open from silence so clicks/knocks never open the gate,
+    // while allowing soft initial consonants (-4 dB) when lookahead AI already confirmed the vowel.
+    let strong_close_voice_start = (frame_rms_db >= adaptive_start_db && ai_voice_onset)
+        || (frame_rms_db >= (adaptive_start_db - 4.0) && strong_ai_onset);
+
+    // Keep speech continuous across vowels, nasals, and loud close-mic unvoiced fricatives ('s'/'f'),
+    // while dropping immediately on quiet room decay/reverb once speaking finishes.
+    let loud_close_fricative =
+        frame_rms_db >= (adaptive_start_db + 4.0) && df_lsnr_cur > GATE_FRICATIVE_LSNR_DB;
+    let continuing_own_speech = hysteresis_open
+        && frame_rms_db >= (adaptive_start_db - 4.0)
+        && (aligned_vad > GATE_HOLD_VAD_THRESHOLD
+            || aligned_prim > GATE_HOLD_PRIM_THRESHOLD
+            || loud_close_fricative);
+
+    (strong_close_voice_start, continuing_own_speech)
+}
+
 const LOW_LAT_TROUGH_MARGIN_MS: f32 = 8.0;
 const SAFE_TROUGH_MARGIN_MS: f32 = 14.0;
 const LOW_LAT_MIN_POST_TARGET_MS: f32 = 14.0;
-const LOW_LAT_MAX_POST_TARGET_MS: f32 = 38.0;
+const LOW_LAT_MAX_POST_TARGET_MS: f32 = 32.0;
 const SAFE_MIN_POST_TARGET_MS: f32 = 24.0;
-const SAFE_MAX_POST_TARGET_MS: f32 = 50.0;
+const SAFE_MAX_POST_TARGET_MS: f32 = 46.0;
 const MAX_TRACKED_BURST_MS: f32 = 30.0;
 const SILENCE_PEAK_THRESHOLD: f32 = 0.0018;
-const ADAPTIVE_PAD_STEP_MS: f32 = 4.0;
-const ADAPTIVE_PAD_MAX_MS: f32 = 16.0;
-const ADAPTIVE_PAD_DECAY_FRAMES: u32 = 3000;
+const ADAPTIVE_PAD_STEP_MS: f32 = 3.0;
+const ADAPTIVE_PAD_MAX_MS: f32 = 12.0;
+const ADAPTIVE_PAD_DECAY_FRAMES: u32 = 600;
 const STARTUP_UNDERRUN_WARMUP_FRAMES: u32 = 10;
 const LOW_LAT_WARN_MS: f32 = 75.0;
 const LOW_LAT_CRITICAL_MS: f32 = 105.0;
@@ -2724,7 +2793,8 @@ impl MicEngine {
                         if clamped_in > in_burst_env_raw {
                             in_burst_env_raw = clamped_in;
                         } else {
-                            in_burst_env_raw = in_burst_env_raw * 0.998 + clamped_in * 0.002;
+                            in_burst_env_raw =
+                                in_burst_env_raw * BURST_ENV_DECAY + clamped_in * BURST_ENV_SMOOTH;
                         }
                     }
                     let observed_in_burst_raw = in_burst_env_raw.round() as usize;
@@ -2923,8 +2993,8 @@ impl MicEngine {
                         if instant_burst_out > burst_env_out_sr {
                             burst_env_out_sr = instant_burst_out;
                         } else {
-                            burst_env_out_sr =
-                                burst_env_out_sr * 0.998 + instant_burst_out * 0.002;
+                            burst_env_out_sr = burst_env_out_sr * BURST_ENV_DECAY
+                                + instant_burst_out * BURST_ENV_SMOOTH;
                         }
                         let pad_ms = if has_out_device {
                             adaptive_pad.update(underrun_cnt_dsp.load(Ordering::Relaxed))
@@ -3945,6 +4015,120 @@ mod dsp_probe {
         if let Some(f) = clean.filters.first() {
             assert!(f.frequency.is_finite() && f.gain.is_finite() && f.q.is_finite());
         }
+    }
+
+    #[test]
+    fn voice_gate_catches_soft_onsets_fast_and_drops_room_tail_promptly() {
+        let auto_gate = NoiseGateConfig {
+            enabled: true,
+            threshold_db: -45.0,
+            auto_enabled: true,
+            auto_offset_db: 10.0,
+            speech_only: true,
+        };
+
+        // 1. Soft initial consonant (-52 dBFS) opens IMMEDIATELY when lookahead AI already sees the vowel
+        let (start_soft, _) = evaluate_voice_gate_frame(
+            -52.0,
+            -64.0,
+            &auto_gate,
+            false,
+            0.08, // aligned_vad on initial consonant is still low
+            0.10,
+            0.78, // onset_vad (10-20ms lookahead) already confirmed speech!
+            0.15,
+            -4.0,
+        );
+        assert!(
+            start_soft,
+            "Zero-latency AI lookahead must open gate on soft initial consonant"
+        );
+
+        // 2. Loud keyboard click / table knock during silence must NEVER open gate
+        let (start_click, _) = evaluate_voice_gate_frame(
+            -24.0,
+            -64.0,
+            &auto_gate,
+            false,
+            0.05,
+            0.08,
+            0.12,
+            0.14,
+            12.0,
+        );
+        assert!(
+            !start_click,
+            "Non-voice transient click/knock must never open speech gate"
+        );
+
+        // 3. Quiet post-speech room reverb / breath (-52 dBFS, LSNR = 0.0 dB) must NOT hold mic open
+        let (_, hold_reverb) = evaluate_voice_gate_frame(
+            -52.0,
+            -64.0,
+            &auto_gate,
+            true,
+            0.08,
+            0.10,
+            0.08,
+            0.10,
+            0.0, // Previously df_lsnr_cur > -1.0 falsely kept resetting speech_hold_frames!
+        );
+        assert!(
+            !hold_reverb,
+            "Post-speech room decay must not keep resetting speech_hold_frames"
+        );
+
+        // 4. Loud close-mic unvoiced fricative ('s'/'f') during active speech DOES keep gate open
+        let (_, hold_fric) = evaluate_voice_gate_frame(
+            -22.0,
+            -64.0,
+            &auto_gate,
+            true,
+            0.10,
+            0.12,
+            0.10,
+            0.12,
+            10.5,
+        );
+        assert!(
+            hold_fric,
+            "Close-mic unvoiced fricative must stay continuous while speaking"
+        );
+
+        // 5. Manual threshold is respected when auto_enabled == false
+        let manual_gate = NoiseGateConfig {
+            enabled: true,
+            threshold_db: -58.0,
+            auto_enabled: false,
+            auto_offset_db: 10.0,
+            speech_only: true,
+        };
+        let (start_manual, _) = evaluate_voice_gate_frame(
+            -56.0,
+            -50.0,
+            &manual_gate,
+            false,
+            0.35,
+            0.20,
+            0.35,
+            0.20,
+            4.0,
+        );
+        assert!(
+            start_manual,
+            "Manual threshold_db must be honored when auto_enabled is false"
+        );
+
+        // 6. Crisp release fades below -26 dB (gain <= 0.05) within 70ms (3360 samples @ 48 kHz)
+        let release_coeff = 1.0 - (-1.0 / (GATE_RELEASE_SEC * DSP_SAMPLE_RATE)).exp();
+        let mut g = 1.0_f32;
+        for _ in 0..3360 {
+            g += release_coeff * (GATE_CLOSED_FLOOR_GAIN - g);
+        }
+        assert!(
+            g <= 0.05,
+            "Gate release must attenuate >=26 dB within 70ms (got gain={g:.4})"
+        );
     }
 }
 

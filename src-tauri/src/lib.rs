@@ -2180,7 +2180,7 @@ pub fn run() {
                 let icons_watcher = tray_icons.clone();
                 tauri::async_runtime::spawn(async move {
                     use std::time::{Duration, Instant};
-                    const SPEECH_HOLD: Duration = Duration::from_millis(240);
+                    const SPEECH_HOLD: Duration = Duration::from_millis(90);
                     let mut last_state = initial_tray_state;
                     let mut last_speech_at: Option<Instant> = None;
                     let mut last_main_visible = false;
@@ -2229,7 +2229,7 @@ pub fn run() {
 
                         let poll_delay = match next_state {
                             tray_icon::MicTrayVisualState::LiveIdle
-                            | tray_icon::MicTrayVisualState::Speaking => Duration::from_millis(60),
+                            | tray_icon::MicTrayVisualState::Speaking => Duration::from_millis(35),
                             tray_icon::MicTrayVisualState::Muted
                             | tray_icon::MicTrayVisualState::Recovering
                             | tray_icon::MicTrayVisualState::Stopped => Duration::from_millis(250),
