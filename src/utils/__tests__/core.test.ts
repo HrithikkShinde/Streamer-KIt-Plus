@@ -13,6 +13,7 @@ import {
   isDirectMentionOrSuperChat,
   isMessageMentionOrPriority,
   ensureReadableAuthorColor,
+  playHeadphoneChime,
 } from "../chatAudio";
 import { getChatEventVisual } from "../chatEvents";
 import {
@@ -653,6 +654,84 @@ describe("EQ biquad DSP parity (eqMath)", () => {
     expect(biquadMagDb(peak, 0)).toBe(0);
   });
 });
+
+describe("Audit regression guards", () => {
+  it("unescapes IRCv3 display names and gift recipients in Twitch IRC lines", () => {
+    const priv = parseTwitchIrcLine(
+      "@display-name=Cool\\sViewer\\:1;id=esc-1 :cool!cool@cool.tmi.twitch.tv PRIVMSG #demo :hello!"
+    );
+    expect(priv?.author).toBe("Cool Viewer;1");
+
+    const gift = parseTwitchIrcLine(
+      "@display-name=Gift\\sBoss;id=esc-2;msg-id=subgift;msg-param-recipient-display-name=Lucky\\sFan :tmi.twitch.tv USERNOTICE #demo"
+    );
+    expect(gift?.author).toBe("Gift Boss");
+    expect(gift?.text).toBe("gifted a subscription to Lucky Fan!");
+  });
+
+  it("resumes a suspended AudioContext before playing headphone chimes", async () => {
+    const startSpy = vi.fn();
+    const stopSpy = vi.fn();
+    class FakeAudioContext {
+      state: AudioContextState = "suspended";
+      currentTime = 0;
+      destination = {};
+      resume = vi.fn(async () => {
+        this.state = "running";
+      });
+      createOscillator = vi.fn(() => ({
+        type: "sine",
+        frequency: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+        connect: vi.fn(),
+        start: startSpy,
+        stop: stopSpy,
+      }));
+      createBiquadFilter = vi.fn(() => ({
+        type: "lowpass",
+        frequency: { setValueAtTime: vi.fn() },
+        connect: vi.fn(),
+      }));
+      createGain = vi.fn(() => ({
+        gain: {
+          setValueAtTime: vi.fn(),
+          linearRampToValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+        },
+        connect: vi.fn(),
+      }));
+    }
+    vi.stubGlobal("AudioContext", FakeAudioContext);
+
+    playHeadphoneChime("crystal_tick", 0.5, "twitch");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves explicit Browser Link Only (empty stream cable) across router refreshes", async () => {
+    const rt = getWebSandboxRuntime();
+    const before = await rt.invoke<RouterState>("refresh_audio_router");
+    try {
+      const disabled = await rt.invoke<RouterState>("set_router_stream_cable", {
+        deviceName: "",
+        customLabel: "Stream Mix",
+      });
+      expect(disabled.stream_output_device).toBe("");
+      expect(disabled.stream_cable_active).toBe(false);
+
+      const refreshed = await rt.invoke<RouterState>("refresh_audio_router");
+      expect(refreshed.stream_output_device).toBe("");
+      expect(refreshed.stream_cable_active).toBe(false);
+    } finally {
+      await rt.invoke("set_router_stream_cable", {
+        deviceName: before.stream_output_device,
+        customLabel: before.custom_cable_label,
+      });
+    }
+  });
+});
+
 
 
 

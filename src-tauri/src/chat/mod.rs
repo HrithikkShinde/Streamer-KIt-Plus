@@ -286,16 +286,18 @@ impl ChatAggregator {
         }
     }
 
-    pub fn record_recent(&self, msg: ChatMessage) {
+    pub fn record_recent(&self, msg: ChatMessage) -> bool {
         if let Ok(mut q) = self.recent_messages.lock() {
             if q.iter().any(|existing| existing.id == msg.id) {
-                return;
+                return false;
             }
             q.push_back(msg);
             while q.len() > 60 {
                 q.pop_front();
             }
+            return true;
         }
+        true
     }
 
     pub fn get_recent(&self) -> Vec<ChatMessage> {
@@ -757,9 +759,10 @@ fn parse_twitch_irc_line(line: &str) -> Option<ChatMessage> {
             .get("display-name")
             .copied()
             .filter(|s| !s.is_empty())
-            .or(irc_login)
-            .unwrap_or("TwitchUser")
-            .to_string();
+            .map(unescape_irc_tag_value)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| irc_login.map(|s| s.to_string()))
+            .unwrap_or_else(|| "TwitchUser".to_string());
         let color = sanitize_hex_color(tags.get("color").copied(), "#9146FF");
         let id = tags
             .get("id")
@@ -824,14 +827,22 @@ fn parse_twitch_irc_line(line: &str) -> Option<ChatMessage> {
             .get("display-name")
             .copied()
             .filter(|s| !s.is_empty())
-            .or_else(|| tags.get("login").copied().filter(|s| !s.is_empty()))
+            .map(unescape_irc_tag_value)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                tags.get("login")
+                    .copied()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+            })
             .or_else(|| {
                 tags.get("msg-param-displayName")
                     .copied()
                     .filter(|s| !s.is_empty())
+                    .map(unescape_irc_tag_value)
+                    .filter(|s| !s.trim().is_empty())
             })
-            .unwrap_or("TwitchUser")
-            .to_string();
+            .unwrap_or_else(|| "TwitchUser".to_string());
         let id = tags
             .get("id")
             .copied()
@@ -897,12 +908,15 @@ fn parse_twitch_irc_line(line: &str) -> Option<ChatMessage> {
                     .get("msg-param-recipient-display-name")
                     .copied()
                     .filter(|s| !s.is_empty())
+                    .map(unescape_irc_tag_value)
+                    .filter(|s| !s.trim().is_empty())
                     .or_else(|| {
                         tags.get("msg-param-recipient-user-name")
                             .copied()
                             .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
                     })
-                    .unwrap_or("a viewer");
+                    .unwrap_or_else(|| "a viewer".to_string());
                 (
                     "gift_sub",
                     "GIFTED SUB".to_string(),
@@ -1050,9 +1064,8 @@ fn build_youtube_target_url(input: &str) -> String {
         return normalized;
     }
     if s.starts_with('@') {
-        let handle: String = s
-            .trim_end_matches("/live")
-            .trim_end_matches('/')
+        let raw_handle = s.split(['/', '?', '#']).next().unwrap_or("");
+        let handle: String = raw_handle
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '@' | '_' | '-' | '.'))
             .collect();
@@ -1062,9 +1075,11 @@ fn build_youtube_target_url(input: &str) -> String {
         return format!("https://www.youtube.com/{handle}/live");
     }
     if let Some(pos) = s.find("youtube.com/@") {
-        let rest: String = s[pos + "youtube.com/".len()..]
-            .trim_end_matches("/live")
-            .trim_end_matches('/')
+        let raw_handle = s[pos + "youtube.com/".len()..]
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("");
+        let rest: String = raw_handle
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '@' | '_' | '-' | '.'))
             .collect();
@@ -1075,15 +1090,15 @@ fn build_youtube_target_url(input: &str) -> String {
     }
     // Extract Video ID if partial path or bare 11-char ID
     let vid = if let Some(pos) = s.find("v=") {
-        s[pos + 2..].split('&').next().unwrap_or("")
+        s[pos + 2..].split(['&', '#', '?', '/']).next().unwrap_or("")
     } else if let Some(pos) = s.find("youtu.be/") {
-        s[pos + 9..].split('?').next().unwrap_or("")
+        s[pos + 9..].split(['?', '#', '/', '&']).next().unwrap_or("")
     } else if let Some(pos) = s.find("/live/") {
-        s[pos + 6..].split('?').next().unwrap_or("")
+        s[pos + 6..].split(['?', '#', '/', '&']).next().unwrap_or("")
     } else if let Some(pos) = s.find("/shorts/") {
-        s[pos + 8..].split('?').next().unwrap_or("")
+        s[pos + 8..].split(['?', '#', '/', '&']).next().unwrap_or("")
     } else {
-        s
+        s.split(['?', '#', '/', '&']).next().unwrap_or("")
     };
     let clean_vid: String = vid
         .chars()
@@ -2263,6 +2278,38 @@ mod tests {
         assert!(is_allowed_kick_host("www.kick.com"));
         assert!(!is_allowed_kick_host("kick.com.evil.example"));
         assert!(!is_allowed_kick_host("127.0.0.1"));
+    }
+
+    #[test]
+    fn youtube_url_builder_strips_query_and_fragment_from_schemeless_inputs() {
+        assert_eq!(
+            build_youtube_target_url("youtube.com/@MyChannel/live?si=abc123#top"),
+            "https://www.youtube.com/@MyChannel/live"
+        );
+        assert_eq!(
+            build_youtube_target_url("@MyChannel/live?si=abc123"),
+            "https://www.youtube.com/@MyChannel/live"
+        );
+        assert_eq!(
+            build_youtube_target_url("youtube.com/watch?v=dQw4w9WgXcQ#t=10"),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+    }
+
+    #[test]
+    fn twitch_parser_unescapes_ircv3_display_names_and_deduplicates_recent_messages() {
+        let priv_line = "@display-name=Cool\\sViewer\\:1;id=esc-1 :cool!cool@cool.tmi.twitch.tv PRIVMSG #demo :hello!";
+        let parsed = parse_twitch_irc_line(priv_line).expect("escaped display name");
+        assert_eq!(parsed.author, "Cool Viewer;1");
+
+        let gift_line = "@display-name=Gift\\sBoss;id=esc-2;msg-id=subgift;msg-param-recipient-display-name=Lucky\\sFan :tmi.twitch.tv USERNOTICE #demo";
+        let gift = parse_twitch_irc_line(gift_line).expect("gift alert");
+        assert_eq!(gift.author, "Gift Boss");
+        assert_eq!(gift.text, "gifted a subscription to Lucky Fan!");
+
+        let agg = ChatAggregator::new();
+        assert!(agg.record_recent(parsed.clone()));
+        assert!(!agg.record_recent(parsed));
     }
 }
 

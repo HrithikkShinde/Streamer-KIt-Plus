@@ -161,6 +161,7 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
 
   useEffect(() => {
     if (!autoFadeActive) return;
+    setNowTick(Date.now());
     const fadeTimer = setInterval(() => {
       setNowTick(Date.now());
     }, 500);

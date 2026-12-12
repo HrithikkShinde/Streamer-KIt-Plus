@@ -385,6 +385,7 @@ async fn get_hw_mic_status(state: State<'_, AppState>) -> Result<HwMicStatus, St
 
 #[tauri::command]
 async fn set_hw_mic_volume(
+    app: AppHandle,
     state: State<'_, AppState>,
     volume_pct: u32,
     lock_volume: Option<bool>,
@@ -396,6 +397,7 @@ async fn set_hw_mic_volume(
         cfg.lock_hw_mic_volume = lock_v;
     }
     let saved = state.app_settings.update(cfg);
+    let _ = app.emit("app-settings-updated", ());
     let pref_input = state.mic.get_profile().selected_input;
 
     tokio::task::spawn_blocking(move || {
@@ -654,6 +656,13 @@ pub struct StreamerModeStatus {
     pub message: String,
 }
 
+static STREAMER_MODE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> =
+    std::sync::OnceLock::new();
+
+fn streamer_mode_mutex() -> &'static tokio::sync::Mutex<()> {
+    STREAMER_MODE_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 async fn apply_streamer_mode_internal(
     app: AppHandle,
     mic: Arc<MicEngine>,
@@ -664,9 +673,11 @@ async fn apply_streamer_mode_internal(
     discord_toggled_by_us: Arc<AtomicBool>,
     discord_running_cached: Arc<AtomicBool>,
     broadcast_app_running_cached: Arc<AtomicBool>,
-    enabled: bool,
+    target_enabled: Option<bool>,
     reason: &str,
 ) -> StreamerModeStatus {
+    let _sm_guard = streamer_mode_mutex().lock().await;
+    let enabled = target_enabled.unwrap_or_else(|| !streamer_mode_active.load(Ordering::SeqCst));
     let cfg = app_settings.get();
     streamer_mode_active.store(enabled, Ordering::SeqCst);
 
@@ -860,7 +871,7 @@ async fn set_streamer_mode(
         state.discord_toggled_by_us.clone(),
         state.discord_running_cached.clone(),
         state.broadcast_app_running_cached.clone(),
-        enabled,
+        Some(enabled),
         "manual",
     )
     .await)
@@ -871,7 +882,6 @@ async fn toggle_streamer_mode(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<StreamerModeStatus, String> {
-    let next = !state.streamer_mode_active.load(Ordering::SeqCst);
     Ok(apply_streamer_mode_internal(
         app,
         state.mic.clone(),
@@ -882,7 +892,7 @@ async fn toggle_streamer_mode(
         state.discord_toggled_by_us.clone(),
         state.discord_running_cached.clone(),
         state.broadcast_app_running_cached.clone(),
-        next,
+        None,
         "manual",
     )
     .await)
@@ -1110,6 +1120,7 @@ async fn set_router_stream_cable(
 
 #[tauri::command]
 async fn rename_stream_cable_windows(
+    app: AppHandle,
     state: State<'_, AppState>,
     selected_device_name: String,
     new_custom_name: String,
@@ -1122,22 +1133,29 @@ async fn rename_stream_cable_windows(
     .await
     .map_err(|e| e.to_string())??;
     let trimmed_new = new_custom_name.trim().to_string();
-    let low_new = trimmed_new.to_lowercase();
-    let resolved_name = state
-        .router
-        .list_cable_options("")
-        .into_iter()
-        .find(|opt| !opt.is_mic_cable && opt.cpal_name.to_lowercase().contains(&low_new))
-        .map(|opt| opt.cpal_name)
-        .unwrap_or(selected_device_name);
-    let _ = state
-        .router
-        .set_stream_cable(resolved_name, Some(trimmed_new));
+    let router = state.router.clone();
+    let updated = tokio::task::spawn_blocking(move || {
+        let low_new = trimmed_new.to_lowercase();
+        let mon_dev = router.get_state_instant().monitor_device_name;
+        let resolved_name = router
+            .list_cable_options(&mon_dev)
+            .into_iter()
+            .find(|opt| {
+                !opt.is_mic_cable && !opt.is_headset && opt.cpal_name.to_lowercase().contains(&low_new)
+            })
+            .map(|opt| opt.cpal_name)
+            .unwrap_or(selected_device_name);
+        router.set_stream_cable(resolved_name, Some(trimmed_new))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit("router-state-updated", &updated);
     Ok(res)
 }
 
 #[tauri::command]
 async fn install_bundled_stream_driver(
+    app: AppHandle,
     state: State<'_, AppState>,
     custom_name: Option<String>,
 ) -> Result<RouterState, String> {
@@ -1150,11 +1168,17 @@ async fn install_bundled_stream_driver(
         .await
         .map_err(|e| e.to_string())??;
 
-    Ok(state.router.refresh_sessions())
+    let router = state.router.clone();
+    let updated = tokio::task::spawn_blocking(move || router.refresh_sessions())
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("router-state-updated", &updated);
+    Ok(updated)
 }
 
 #[tauri::command]
 async fn repair_virtual_cable_audio(
+    app: AppHandle,
     state: State<'_, AppState>,
     device_name: Option<String>,
 ) -> Result<String, String> {
@@ -1164,7 +1188,10 @@ async fn repair_virtual_cable_audio(
     let msg = tokio::task::spawn_blocking(move || repair_virtual_cable_sync(&target))
         .await
         .map_err(|e| e.to_string())??;
-    let _ = state.router.refresh_sessions();
+    let router = state.router.clone();
+    if let Ok(updated) = tokio::task::spawn_blocking(move || router.refresh_sessions()).await {
+        let _ = app.emit("router-state-updated", &updated);
+    }
     Ok(msg)
 }
 
@@ -1379,7 +1406,8 @@ fn apply_overlay_clickthrough_internal(
                 cfg.overlay_y = Some(pos.y);
                 cfg.overlay_w = Some(size.width.max(220));
                 cfg.overlay_h = Some(size.height.max(180));
-                chat.save_config(cfg);
+                chat.save_config(cfg.clone());
+                let _ = app.emit("chat-config-updated", &cfg);
             }
         }
         win.set_ignore_cursor_events(clickthrough)
@@ -1527,10 +1555,41 @@ fn clear_chat_messages(app: AppHandle, state: State<'_, AppState>) {
 async fn connect_chats(
     app: AppHandle,
     state: State<'_, AppState>,
-    config: ChatConfig,
+    mut config: ChatConfig,
 ) -> Result<ChatStatus, String> {
+    if let Ok(existing) = state.chat.config.lock() {
+        if config.overlay_x.is_none() {
+            config.overlay_x = existing.overlay_x;
+        }
+        if config.overlay_y.is_none() {
+            config.overlay_y = existing.overlay_y;
+        }
+        if config.overlay_w.is_none() {
+            config.overlay_w = existing.overlay_w;
+        }
+        if config.overlay_h.is_none() {
+            config.overlay_h = existing.overlay_h;
+        }
+    }
     let st = state.chat.connect(config.clone());
+    let clickthrough = state
+        .chat
+        .overlay_state
+        .lock()
+        .map(|o| o.clickthrough)
+        .unwrap_or(false);
+    let hide = config.hide_from_capture;
+    let app_hud = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        #[cfg(windows)]
+        if let Some(win) = app_hud.get_webview_window("chat-overlay") {
+            apply_ghost_hud_win32_flags(&win, hide, clickthrough);
+        }
+        #[cfg(not(windows))]
+        let _ = (&app_hud, hide, clickthrough);
+    });
     let _ = app.emit("chat-config-updated", &config);
+    sync_and_emit_overlay_state(&app, &state.chat);
     Ok(st)
 }
 
@@ -1796,8 +1855,15 @@ fn import_full_backup(
         }
     }
     state.mic.import_profile(bundle.mic_profile);
-    let mic_settings = state.mic.get_profile().settings;
-    let router_state = state.router.import_persisted_config(bundle.router_config);
+    let mic_profile = state.mic.get_profile();
+    let mic_settings = mic_profile.settings;
+    let _ = state.router.import_persisted_config(bundle.router_config);
+    if !mic_profile.selected_output.trim().is_empty() {
+        state
+            .router
+            .release_if_conflicting_with_mic(&mic_profile.selected_output);
+    }
+    let router_state = state.router.get_state_instant();
     let chat_cfg = bundle.chat_config;
     state.chat.save_config(chat_cfg.clone());
     let clickthrough = state
@@ -2092,10 +2158,9 @@ pub fn run() {
                         let dt = dt_for_menu.clone();
                         let dr = dr_for_menu.clone();
                         let br = br_for_menu.clone();
-                        let next = !sm.load(Ordering::SeqCst);
                         tauri::async_runtime::spawn(async move {
                             let _ = apply_streamer_mode_internal(
-                                h, m, r, c, s, sm, dt, dr, br, next, "tray",
+                                h, m, r, c, s, sm, dt, dr, br, None, "tray",
                             )
                             .await;
                         });
@@ -2289,8 +2354,9 @@ pub fn run() {
                                 chat_recent_ref.record_blocked();
                                 continue;
                             }
-                            chat_recent_ref.record_recent(msg.clone());
-                            let _ = handle_chat.emit("chat-message", &msg);
+                            if chat_recent_ref.record_recent(msg.clone()) {
+                                let _ = handle_chat.emit("chat-message", &msg);
+                            }
                         }
                         Err(RecvError::Lagged(skipped)) => {
                             eprintln!("[StreamerKit] Chat bridge lagged by {skipped} messages; continuing.");
@@ -2515,12 +2581,11 @@ pub fn run() {
                                             let dt = dt_hk.clone();
                                             let dr = dr_hk.clone();
                                             let br = br_hk.clone();
-                                            let next = !sm.load(Ordering::SeqCst);
                                             tauri::async_runtime::spawn(async move {
                                                 // Brief pause so physical Alt+S is released before SendInput sends Discord combo
                                                 tokio::time::sleep(std::time::Duration::from_millis(140)).await;
                                                 let _ = apply_streamer_mode_internal(
-                                                    h, m, r, c, s, sm, dt, dr, br, next, "Alt+S",
+                                                    h, m, r, c, s, sm, dt, dr, br, None, "Alt+S",
                                                 )
                                                 .await;
                                             });
@@ -2765,30 +2830,37 @@ pub fn run() {
                                     late_discord_ticks = late_discord_ticks.saturating_add(1);
                                     if late_discord_ticks >= 2 {
                                         late_discord_ticks = 0;
-                                        let hk = app_c.streamer_mode_discord_hotkey.clone();
-                                        let ok = tokio::task::spawn_blocking(move || {
-                                            send_discord_streamer_keybind(&hk)
-                                        })
-                                        .await
-                                        .ok()
-                                        .and_then(|r| r.ok())
-                                        .is_some();
-                                        if ok {
-                                            dt_rec.store(true, Ordering::SeqCst);
-                                            let _ = handle_rec.emit(
-                                                "streamer-mode-changed",
-                                                StreamerModeStatus {
-                                                    active: true,
-                                                    discord_running: true,
-                                                    broadcast_app_running: bcast_run,
-                                                    discord_sync_enabled: true,
-                                                    discord_synced: true,
-                                                    discord_hotkey: app_c
-                                                        .streamer_mode_discord_hotkey
-                                                        .clone(),
-                                                    message: "Discord opened — Streamer Mode synced automatically".into(),
-                                                },
-                                            );
+                                        let _sm_guard = streamer_mode_mutex().lock().await;
+                                        let app_now = cfg_rec.get();
+                                        if sm_rec.load(Ordering::SeqCst)
+                                            && app_now.streamer_mode_discord_sync
+                                            && !dt_rec.load(Ordering::SeqCst)
+                                        {
+                                            let hk = app_now.streamer_mode_discord_hotkey.clone();
+                                            let ok = tokio::task::spawn_blocking(move || {
+                                                send_discord_streamer_keybind(&hk)
+                                            })
+                                            .await
+                                            .ok()
+                                            .and_then(|r| r.ok())
+                                            .is_some();
+                                            if ok {
+                                                dt_rec.store(true, Ordering::SeqCst);
+                                                let _ = handle_rec.emit(
+                                                    "streamer-mode-changed",
+                                                    StreamerModeStatus {
+                                                        active: true,
+                                                        discord_running: true,
+                                                        broadcast_app_running: bcast_run,
+                                                        discord_sync_enabled: true,
+                                                        discord_synced: true,
+                                                        discord_hotkey: app_now
+                                                            .streamer_mode_discord_hotkey
+                                                            .clone(),
+                                                        message: "Discord opened — Streamer Mode synced automatically".into(),
+                                                    },
+                                                );
+                                            }
                                         }
                                     }
                                 } else {
@@ -2809,7 +2881,7 @@ pub fn run() {
                                             dt_rec.clone(),
                                             dr_rec.clone(),
                                             br_rec.clone(),
-                                            true,
+                                            Some(true),
                                             "OBS/Meld detected",
                                         )
                                         .await;
@@ -2829,7 +2901,7 @@ pub fn run() {
                                             dt_rec.clone(),
                                             dr_rec.clone(),
                                             br_rec.clone(),
-                                            false,
+                                            Some(false),
                                             "OBS/Meld closed",
                                         )
                                         .await;

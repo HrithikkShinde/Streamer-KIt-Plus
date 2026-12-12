@@ -320,6 +320,43 @@ export default function MicPanel() {
     if (!inDesktopRuntime) return;
     let cancelled = false;
     let loadedProfile: PersistedMicProfile | null = null;
+    let loadedDevices: [AudioDeviceInfo[], AudioDeviceInfo[]] | null = null;
+
+    const reconcileDevices = (
+      ins: AudioDeviceInfo[],
+      outs: AudioDeviceInfo[],
+      prof: PersistedMicProfile | null
+    ) => {
+      const profIn = prof?.selected_input ?? micInitCache?.selectedInput ?? "";
+      const profOut = prof?.selected_output ?? micInitCache?.selectedOutput ?? "";
+
+      const defIn =
+        profIn && ins.some((d) => d.name === profIn)
+          ? profIn
+          : ins.find((d) => d.is_default)?.name ?? ins[0]?.name ?? "";
+      if (defIn) setSelectedInput(defIn);
+
+      let resolvedOut = profOut || "None (Metering Only)";
+      if (profOut === "None (Metering Only)") {
+        resolvedOut = "None (Metering Only)";
+      } else if (profOut && outs.some((d) => d.name === profOut)) {
+        resolvedOut = profOut;
+      } else {
+        const vb = outs.find((d) => d.name.toLowerCase().includes("cable input"));
+        if (vb) resolvedOut = vb.name;
+      }
+      setSelectedOutput(resolvedOut);
+
+      if (micInitCache) {
+        micInitCache = {
+          ...micInitCache,
+          inputs: ins,
+          outputs: outs,
+          selectedInput: defIn || micInitCache.selectedInput,
+          selectedOutput: resolvedOut,
+        };
+      }
+    };
 
     // 1. Instant in-memory load so the 11-Stage DSP console renders in <1ms
     Promise.all([
@@ -329,6 +366,7 @@ export default function MicPanel() {
       .then(([pr, prof]) => {
         if (cancelled) return;
         loadedProfile = prof;
+        settingsRef.current = prof.settings;
         setError(null);
         setPresets(pr);
         setSettings(prof.settings);
@@ -339,14 +377,17 @@ export default function MicPanel() {
         micInitCache = {
           presets: pr,
           settings: prof.settings,
-          inputs: micInitCache?.inputs ?? [],
-          outputs: micInitCache?.outputs ?? [],
+          inputs: loadedDevices?.[0] ?? micInitCache?.inputs ?? [],
+          outputs: loadedDevices?.[1] ?? micInitCache?.outputs ?? [],
           selectedInput: prof.selected_input || micInitCache?.selectedInput || "",
           selectedOutput:
             prof.selected_output || micInitCache?.selectedOutput || "None (Metering Only)",
           autoStartMic: prof.auto_start_mic,
           favorites: prof.favorites?.length ? prof.favorites : micInitCache?.favorites ?? [],
         };
+        if (loadedDevices) {
+          reconcileDevices(loadedDevices[0], loadedDevices[1], prof);
+        }
       })
       .catch((e) => {
         if (!cancelled) setError(String(e));
@@ -356,38 +397,10 @@ export default function MicPanel() {
     invoke<[AudioDeviceInfo[], AudioDeviceInfo[]]>("list_audio_devices")
       .then(([ins, outs]) => {
         if (cancelled) return;
+        loadedDevices = [ins, outs];
         setInputs(ins);
         setOutputs(outs);
-
-        const profIn = loadedProfile?.selected_input ?? micInitCache?.selectedInput ?? "";
-        const profOut = loadedProfile?.selected_output ?? micInitCache?.selectedOutput ?? "";
-
-        const defIn =
-          profIn && ins.some((d) => d.name === profIn)
-            ? profIn
-            : ins.find((d) => d.is_default)?.name ?? ins[0]?.name ?? "";
-        if (defIn) setSelectedInput(defIn);
-
-        let resolvedOut = profOut || "None (Metering Only)";
-        if (profOut === "None (Metering Only)") {
-          resolvedOut = "None (Metering Only)";
-        } else if (profOut && outs.some((d) => d.name === profOut)) {
-          resolvedOut = profOut;
-        } else {
-          const vb = outs.find((d) => d.name.toLowerCase().includes("cable input"));
-          if (vb) resolvedOut = vb.name;
-        }
-        setSelectedOutput(resolvedOut);
-
-        if (micInitCache) {
-          micInitCache = {
-            ...micInitCache,
-            inputs: ins,
-            outputs: outs,
-            selectedInput: defIn || micInitCache.selectedInput,
-            selectedOutput: resolvedOut,
-          };
-        }
+        reconcileDevices(ins, outs, loadedProfile);
       })
       .catch(() => {
         // Keep UI interactive even if Windows audio enumeration is temporarily busy
@@ -626,7 +639,11 @@ export default function MicPanel() {
     try {
       const updated = await invoke<MicDspSettings | null>("apply_mic_preset", { presetId });
       if (updated) {
+        settingsRef.current = updated;
         setSettings(updated);
+        if (micInitCache) {
+          micInitCache = { ...micInitCache, settings: updated };
+        }
         setPickerOpen(false);
       }
     } catch (e) {
@@ -641,8 +658,16 @@ export default function MicPanel() {
       const all = await invoke<SonarMicPreset[]>("save_custom_mic_preset", { name: trimmed });
       setPresets(all);
       const created = all[all.length - 1];
-      if (created && settings) {
-        setSettings({ ...settings, active_preset_id: created.id });
+      const currentSettings = settingsRef.current ?? settings;
+      if (created && currentSettings) {
+        const nextSettings: MicDspSettings = { ...currentSettings, active_preset_id: created.id };
+        settingsRef.current = nextSettings;
+        setSettings(nextSettings);
+        if (micInitCache) {
+          micInitCache = { ...micInitCache, presets: all, settings: nextSettings };
+        }
+      } else if (micInitCache) {
+        micInitCache = { ...micInitCache, presets: all };
       }
       setNewPresetName("");
       setSaveModalOpen(false);
@@ -722,9 +747,14 @@ export default function MicPanel() {
       if (!meters.running && !meters.monitoring) {
         // When the mic filter is OFF and the user clicks "Hear Myself", start in Raw (bypassed)
         // mode so they hear their unfiltered mic first and can A/B compare against the AI filter.
-        if (settings && !settings.bypass) {
-          const rawSettings: MicDspSettings = { ...settings, bypass: true };
+        const currentSettings = settingsRef.current ?? settings;
+        if (currentSettings && !currentSettings.bypass) {
+          const rawSettings: MicDspSettings = { ...currentSettings, bypass: true };
+          settingsRef.current = rawSettings;
           setSettings(rawSettings);
+          if (micInitCache) {
+            micInitCache = { ...micInitCache, settings: rawSettings };
+          }
           await invoke("update_mic_settings", { settings: rawSettings, persist: false });
         }
         await invoke("start_mic_engine", {

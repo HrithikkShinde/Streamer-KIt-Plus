@@ -32,7 +32,7 @@ const GATE_RELEASE_SEC: f32 = 0.022; // 22 ms crisp broadcast release (~65 ms to
 const GATE_CLOSED_FLOOR_GAIN: f32 = 0.0006; // ~-64 dB floor when gated closed
 const NOISE_FLOOR_MIN_RMS: f32 = 0.00005;
 const NOISE_FLOOR_MAX_RMS: f32 = 0.008; // Cap at -42 dBFS so voice tails/room noise never poison auto-threshold
-const BURST_ENV_DECAY: f32 = 0.985; // ~1 s recovery from transient OS scheduling spikes
+const BURST_ENV_DECAY: f32 = 0.996; // ~2.5-5 s smooth recovery so transient WASAPI pull spikes don't collapse cushion
 const BURST_ENV_SMOOTH: f32 = 1.0 - BURST_ENV_DECAY;
 
 #[cfg(windows)]
@@ -1264,17 +1264,19 @@ fn evaluate_voice_gate_frame(
     (strong_close_voice_start, continuing_own_speech)
 }
 
-const LOW_LAT_TROUGH_MARGIN_MS: f32 = 8.0;
-const SAFE_TROUGH_MARGIN_MS: f32 = 14.0;
-const LOW_LAT_MIN_POST_TARGET_MS: f32 = 14.0;
-const LOW_LAT_MAX_POST_TARGET_MS: f32 = 32.0;
-const SAFE_MIN_POST_TARGET_MS: f32 = 24.0;
-const SAFE_MAX_POST_TARGET_MS: f32 = 46.0;
+const LOW_LAT_TROUGH_MARGIN_MS: f32 = 11.0;
+const SAFE_TROUGH_MARGIN_MS: f32 = 16.0;
+const LOW_LAT_MIN_POST_TARGET_MS: f32 = 18.0;
+const LOW_LAT_MAX_POST_TARGET_MS: f32 = 38.0;
+const SAFE_MIN_POST_TARGET_MS: f32 = 26.0;
+const SAFE_MAX_POST_TARGET_MS: f32 = 52.0;
 const MAX_TRACKED_BURST_MS: f32 = 30.0;
 const SILENCE_PEAK_THRESHOLD: f32 = 0.0018;
-const ADAPTIVE_PAD_STEP_MS: f32 = 3.0;
-const ADAPTIVE_PAD_MAX_MS: f32 = 12.0;
-const ADAPTIVE_PAD_DECAY_FRAMES: u32 = 600;
+const ADAPTIVE_PAD_STEP_MS: f32 = 4.0;
+const ADAPTIVE_PAD_MAX_MS: f32 = 16.0;
+const ADAPTIVE_PAD_FLOOR_STEP_MS: f32 = 2.0;
+const ADAPTIVE_PAD_FLOOR_MAX_MS: f32 = 10.0;
+const ADAPTIVE_PAD_DECAY_FRAMES: u32 = 6000;
 const STARTUP_UNDERRUN_WARMUP_FRAMES: u32 = 10;
 const LOW_LAT_WARN_MS: f32 = 75.0;
 const LOW_LAT_CRITICAL_MS: f32 = 105.0;
@@ -1283,10 +1285,14 @@ const SAFE_CRITICAL_MS: f32 = 120.0;
 const DSP_WARN_MS: f32 = 6.0;
 const DSP_CRITICAL_MS: f32 = 8.5;
 
-/// Tracks transient underruns and temporarily expands the output ring safety cushion,
-/// then gently decays it back down after sustained zero-underrun operation.
+/// Tracks transient underruns and expands the output ring safety cushion.
+/// After sustained zero-underrun operation it gently tests lowering the pad, and if a
+/// subsequent underrun proves the lower level is too tight for this hardware, it locks a
+/// learned minimum floor (`min_pad_ms`) to stop recurring underrun sawtooth loops.
 struct AdaptiveUnderrunPad {
     pad_ms: f32,
+    min_pad_ms: f32,
+    decayed_since_last_bump: bool,
     last_underruns: u32,
     frames_seen: u32,
     clean_frames: u32,
@@ -1296,6 +1302,8 @@ impl AdaptiveUnderrunPad {
     fn new(initial_underruns: u32) -> Self {
         Self {
             pad_ms: 0.0,
+            min_pad_ms: 0.0,
+            decayed_since_last_bump: false,
             last_underruns: initial_underruns,
             frames_seen: 0,
             clean_frames: 0,
@@ -1313,15 +1321,25 @@ impl AdaptiveUnderrunPad {
             let delta = current_underruns - self.last_underruns;
             self.last_underruns = current_underruns;
             if self.frames_seen >= STARTUP_UNDERRUN_WARMUP_FRAMES {
+                if self.decayed_since_last_bump {
+                    // Decaying lower caused another underrun: raise the learned hardware floor
+                    // so we stop cycling back into underruns on this PC.
+                    self.min_pad_ms = (self.min_pad_ms + ADAPTIVE_PAD_FLOOR_STEP_MS)
+                        .min(ADAPTIVE_PAD_FLOOR_MAX_MS);
+                }
                 let bump = (delta.min(2) as f32) * ADAPTIVE_PAD_STEP_MS;
-                self.pad_ms = (self.pad_ms + bump).min(ADAPTIVE_PAD_MAX_MS);
+                self.pad_ms = (self.pad_ms + bump)
+                    .max(self.min_pad_ms)
+                    .min(ADAPTIVE_PAD_MAX_MS);
+                self.decayed_since_last_bump = false;
             }
             self.clean_frames = 0;
-        } else if self.pad_ms > 0.0 {
+        } else if self.pad_ms > self.min_pad_ms {
             self.clean_frames = self.clean_frames.saturating_add(1);
             if self.clean_frames >= ADAPTIVE_PAD_DECAY_FRAMES {
                 self.clean_frames = 0;
-                self.pad_ms = (self.pad_ms - 1.0).max(0.0);
+                self.pad_ms = (self.pad_ms - 1.0).max(self.min_pad_ms);
+                self.decayed_since_last_bump = true;
             }
         }
         self.pad_ms
@@ -1329,6 +1347,8 @@ impl AdaptiveUnderrunPad {
 
     fn reset(&mut self, current_underruns: u32) {
         self.pad_ms = 0.0;
+        self.min_pad_ms = 0.0;
+        self.decayed_since_last_bump = false;
         self.last_underruns = current_underruns;
         self.clean_frames = 0;
     }
@@ -1425,7 +1445,7 @@ fn push_with_drift_compensation_adaptive(
         }
     }
 
-    // 2. Proportional bidirectional resampling during active speech (scaled to chunk duration)
+    let starved_low_post = target_post_len.saturating_sub((sr * 9 / 1000).max(432));
     let nominal_frame = (sr / 100).max(1);
     let chunk_scale = ((out_final.len() + nominal_frame / 2) / nominal_frame).clamp(1, 2) as isize;
     let resample_delta: isize = if out_final.len() >= 120 {
@@ -1433,6 +1453,10 @@ fn push_with_drift_compensation_adaptive(
             -12 * chunk_scale
         } else if projected_post_len > soft_drift_post {
             -5 * chunk_scale
+        } else if projected_post_len < starved_low_post {
+            // Ring was nearly emptied (e.g. post-underrun during continuous speech):
+            // rebuild cushion rapidly (~4% smooth click-free stretch) to prevent cascading underruns.
+            18 * chunk_scale
         } else if projected_post_len < critical_low_post {
             9 * chunk_scale
         } else if projected_post_len < low_water_post {
@@ -4128,6 +4152,54 @@ mod dsp_probe {
         assert!(
             g <= 0.05,
             "Gate release must attenuate >=26 dB within 70ms (got gain={g:.4})"
+        );
+    }
+
+    #[test]
+    fn adaptive_pad_locks_learned_floor_and_starved_ring_recovers_fast() {
+        let mut pad = AdaptiveUnderrunPad::new(0);
+        for _ in 0..STARTUP_UNDERRUN_WARMUP_FRAMES {
+            assert_eq!(pad.update(0), 0.0);
+        }
+        // First underrun bumps pad to ADAPTIVE_PAD_STEP_MS (4ms)
+        assert_eq!(pad.update(1), ADAPTIVE_PAD_STEP_MS);
+        // Sustained clean operation tests decaying down by 1ms
+        for _ in 0..ADAPTIVE_PAD_DECAY_FRAMES {
+            pad.update(1);
+        }
+        assert_eq!(pad.update(1), ADAPTIVE_PAD_STEP_MS - 1.0);
+        // Second underrun after decay locks a learned minimum floor so it never decays back to 0ms
+        let bumped = pad.update(2);
+        assert!(bumped >= ADAPTIVE_PAD_STEP_MS);
+        for _ in 0..(ADAPTIVE_PAD_DECAY_FRAMES * 20) {
+            pad.update(2);
+        }
+        assert_eq!(
+            pad.update(2),
+            ADAPTIVE_PAD_FLOOR_STEP_MS,
+            "Learned hardware floor must stop underrun sawtooth loops"
+        );
+        // Manual reset clears learned floor
+        pad.reset(2);
+        assert_eq!(pad.update(2), 0.0);
+
+        // Starved ring (empty during active speech) must stretch >=18 samples per 10ms frame to rebuild cushion fast
+        let mut starved = VecDeque::new();
+        let active_frame = vec![0.35_f32; 480];
+        let trimmed = push_with_drift_compensation_adaptive(
+            &mut starved,
+            &active_frame,
+            48000,
+            true,
+            0.35,
+            480,
+            0.0,
+        );
+        assert!(!trimmed);
+        assert!(
+            starved.len() >= 498,
+            "Starved active-speech ring must recover quickly (got {} samples)",
+            starved.len()
         );
     }
 }

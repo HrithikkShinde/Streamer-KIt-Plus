@@ -92,6 +92,8 @@ pub struct RouterPersistedConfig {
     pub obs_ws_port: u16,
     #[serde(default)]
     pub stream_output_device: String, // e.g. "Stream Mix (VB-Audio Hi-Fi Cable)"
+    #[serde(default)]
+    pub stream_output_disabled: bool,
     #[serde(default = "default_stream_label")]
     pub custom_cable_label: String,
     #[serde(default)]
@@ -117,6 +119,7 @@ impl Default for RouterPersistedConfig {
             auto_duck_enabled: true,
             obs_ws_port: 4455,
             stream_output_device: String::new(),
+            stream_output_disabled: false,
             custom_cable_label: "Stream Audio".into(),
             discord_iem_mode: false,
             discord_iem_pad_db: default_iem_pad_db(),
@@ -423,9 +426,11 @@ impl AudioRouter {
     }
 
     pub fn set_stream_cable(&self, device_name: String, custom_label: Option<String>) -> RouterState {
+        let trimmed_dev = device_name.trim().to_string();
         {
             let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
-            cfg.stream_output_device = device_name;
+            cfg.stream_output_disabled = trimmed_dev.is_empty();
+            cfg.stream_output_device = trimmed_dev;
             if let Some(lbl) = custom_label {
                 if !lbl.trim().is_empty() {
                     cfg.custom_cable_label = lbl.trim().to_string();
@@ -452,18 +457,27 @@ impl AudioRouter {
         let cable_options = self.list_cable_options(&mon_dev);
 
         // Auto-select pre-installed "Stream Audio (Streamer Kit)" / Hi-Fi Cable out of the box,
+        // respect explicit "None (Browser Link Only)" (`stream_output_disabled`),
         // AND release immediately if the currently selected cable is now used by AI Mic or Headset!
-        let current_invalid = cfg.stream_output_device.is_empty()
-            || !cable_options.iter().any(|o| {
-                o.cpal_name == cfg.stream_output_device && !o.is_mic_cable && !o.is_headset
-            });
+        let current_invalid = if cfg.stream_output_disabled {
+            !cfg.stream_output_device.is_empty()
+        } else {
+            cfg.stream_output_device.is_empty()
+                || !cable_options.iter().any(|o| {
+                    o.cpal_name == cfg.stream_output_device && !o.is_mic_cable && !o.is_headset
+                })
+        };
 
         if current_invalid {
-            let next_dev = cable_options
-                .iter()
-                .find(|o| o.is_recommended_cable && !o.is_mic_cable && !o.is_headset)
-                .map(|o| o.cpal_name.clone())
-                .unwrap_or_default();
+            let next_dev = if cfg.stream_output_disabled {
+                String::new()
+            } else {
+                cable_options
+                    .iter()
+                    .find(|o| o.is_recommended_cable && !o.is_mic_cable && !o.is_headset)
+                    .map(|o| o.cpal_name.clone())
+                    .unwrap_or_default()
+            };
 
             if next_dev != cfg.stream_output_device {
                 cfg.stream_output_device = next_dev.clone();
@@ -712,19 +726,32 @@ impl AudioRouter {
                 *cached = ep_info;
             }
         } else {
-            let restore_db = {
+            let restore_db = existing_saved_db.filter(|v| v.is_finite());
+            {
                 let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
                 cfg.discord_iem_mode = false;
                 cfg.discord_iem_pad_db = clean_pad;
                 cfg.discord_iem_boost_strips = clean_strips;
-                cfg.discord_iem_saved_normal_db.take()
-            };
+            }
             // SAFE ORDER: drop app sessions back to normal YOU faders FIRST, THEN restore hardware DAC!
             self.apply_cached_session_volumes_fast();
             if was_enabled {
-                if let Some(norm_db) = restore_db.filter(|v| v.is_finite()) {
-                    let _ = set_default_render_endpoint_db(norm_db);
+                if let Some(norm_db) = restore_db {
+                    if let Err(err) = set_default_render_endpoint_db(norm_db) {
+                        {
+                            let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+                            cfg.discord_iem_mode = was_enabled;
+                            cfg.discord_iem_pad_db = old_pad;
+                            cfg.discord_iem_boost_strips = old_boost;
+                            cfg.discord_iem_saved_normal_db = existing_saved_db;
+                        }
+                        self.apply_cached_session_volumes_fast();
+                        return Err(err);
+                    }
                 }
+            }
+            if let Ok(mut cfg) = self.config.lock() {
+                cfg.discord_iem_saved_normal_db = None;
             }
             let mut ep_info = read_default_render_endpoint_info(&mon_dev);
             ep_info.saved_normal_db = None;

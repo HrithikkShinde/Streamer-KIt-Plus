@@ -1243,15 +1243,23 @@ export default function ChatPanel() {
                     <button
                       type="button"
                       onClick={() => {
-                        const cur = (config.filter_blocked_users ?? "")
-                          .split(",")
+                        const cur = (configRef.current.filter_blocked_users ?? "")
+                          .split(/[,\n]/)
                           .map((s) => s.trim())
                           .filter(Boolean);
-                        if (!cur.some((u) => u.toLowerCase() === m.author.toLowerCase())) {
-                          patchConfig({ filter_blocked_users: [...cur, m.author].join(", ") });
+                        const normalizedAuthor = m.author.trim().replace(/^@+/, "").toLowerCase();
+                        const alreadyBlocked = cur.some(
+                          (u) => u.replace(/^@+/, "").toLowerCase() === normalizedAuthor
+                        );
+                        if (!alreadyBlocked) {
+                          patchConfig({
+                            filter_blocked_users: [...cur, m.author.trim()].join(", "),
+                          });
                         }
                         setMessages((prev) =>
-                          prev.filter((x) => x.author.toLowerCase() !== m.author.toLowerCase())
+                          prev.filter(
+                            (x) => x.author.trim().toLowerCase() !== m.author.trim().toLowerCase()
+                          )
                         );
                       }}
                       className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-rose-500/20 text-zinc-500 hover:text-rose-300 transition shrink-0"

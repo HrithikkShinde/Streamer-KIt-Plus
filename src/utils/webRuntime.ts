@@ -614,7 +614,8 @@ export function parseTwitchIrcLine(line: string): ChatMessage | null {
       const bang = prefix.indexOf("!");
       ircLogin = (bang > 1 ? prefix.slice(1, bang) : prefix.slice(1)).trim();
     }
-    const author = tags["display-name"] || ircLogin || "TwitchUser";
+    const rawDisplay = tags["display-name"] ? unescapeIrcTagValue(tags["display-name"]).trim() : "";
+    const author = rawDisplay || ircLogin || "TwitchUser";
     const color = sanitizeHexColor(tags["color"], "#9146FF");
     const id = tags["id"] || `tw-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const emotes = parseTwitchEmotesTag(tags["emotes"], unwrapped);
@@ -650,7 +651,11 @@ export function parseTwitchIrcLine(line: string): ChatMessage | null {
     const userRaw = colonIdx >= 0 ? stripTwitchActionWrapper(msgPart.slice(colonIdx + 2)) : "";
     const userMsg = userRaw.trim();
     const sysMsg = tags["system-msg"] ? unescapeIrcTagValue(tags["system-msg"]).trim() : "";
-    const author = tags["display-name"] || tags["login"] || tags["msg-param-displayName"] || "TwitchUser";
+    const rawDisplay = tags["display-name"] ? unescapeIrcTagValue(tags["display-name"]).trim() : "";
+    const rawParamDisplay = tags["msg-param-displayName"]
+      ? unescapeIrcTagValue(tags["msg-param-displayName"]).trim()
+      : "";
+    const author = rawDisplay || tags["login"] || rawParamDisplay || "TwitchUser";
     const id = tags["id"] || `tw-ev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const emotes = parseTwitchEmotesTag(tags["emotes"], userRaw);
 
@@ -687,8 +692,10 @@ export function parseTwitchIrcLine(line: string): ChatMessage | null {
       fallbackText = months > 0 ? `resubscribed for ${months} months!` : "resubscribed!";
     } else if (msgId === "subgift" || msgId === "anonsubgift") {
       badges.push("GIFT");
-      const recipient =
-        tags["msg-param-recipient-display-name"] || tags["msg-param-recipient-user-name"] || "a viewer";
+      const rawRecipient = tags["msg-param-recipient-display-name"]
+        ? unescapeIrcTagValue(tags["msg-param-recipient-display-name"]).trim()
+        : "";
+      const recipient = rawRecipient || tags["msg-param-recipient-user-name"] || "a viewer";
       eventType = "gift_sub";
       eventLabel = "GIFTED SUB";
       eventAmount = "1 Sub";

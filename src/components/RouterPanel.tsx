@@ -751,7 +751,8 @@ export default function RouterPanel() {
     boostStrips: string[],
     persist = true
   ) => {
-    if (!state) return;
+    const current = stateRef.current;
+    if (!current) return;
     if (iemPadTimerRef.current !== null) {
       clearTimeout(iemPadTimerRef.current);
       iemPadTimerRef.current = null;
@@ -762,16 +763,15 @@ export default function RouterPanel() {
     lastLocalEditMsRef.current = Date.now();
     setIemBusy(true);
     setIemError(null);
-    setState((curr) =>
-      curr
-        ? {
-            ...curr,
-            discord_iem_mode: enabled,
-            discord_iem_pad_db: padDb,
-            discord_iem_boost_strips: boostStrips,
-          }
-        : curr
-    );
+    const optimistic: RouterState = {
+      ...current,
+      discord_iem_mode: enabled,
+      discord_iem_pad_db: padDb,
+      discord_iem_boost_strips: boostStrips,
+    };
+    stateRef.current = optimistic;
+    routerStateCache = optimistic;
+    setState(optimistic);
     try {
       const saved = await invoke<RouterState>("update_discord_iem_mode", {
         enabled,
@@ -792,14 +792,16 @@ export default function RouterPanel() {
   };
 
   const scheduleDiscordIemPadDb = (nextPadDb: number) => {
-    if (!state) return;
-    const enabled = Boolean(state.discord_iem_mode);
-    const boostStrips = state.discord_iem_boost_strips ?? ["browser"];
+    const current = stateRef.current;
+    if (!current) return;
+    const enabled = Boolean(current.discord_iem_mode);
+    const boostStrips = current.discord_iem_boost_strips ?? ["browser"];
     lastLocalEditMsRef.current = Date.now();
     setIemError(null);
-    setState((curr) =>
-      curr ? { ...curr, discord_iem_pad_db: nextPadDb } : curr
-    );
+    const optimistic: RouterState = { ...current, discord_iem_pad_db: nextPadDb };
+    stateRef.current = optimistic;
+    routerStateCache = optimistic;
+    setState(optimistic);
     pendingIemRef.current = { enabled, padDb: nextPadDb, boostStrips };
     if (iemPadTimerRef.current !== null) {
       clearTimeout(iemPadTimerRef.current);
@@ -865,9 +867,10 @@ export default function RouterPanel() {
   };
 
   const handleRenameCableInWindows = async () => {
-    if (!state || renamingCable) return;
+    const current = stateRef.current;
+    if (!current || renamingCable) return;
     setRenameFeedback(null);
-    const targetDev = state.stream_output_device;
+    const targetDev = current.stream_output_device;
     if (!targetDev) {
       setRenameFeedback({
         ok: false,
@@ -881,6 +884,7 @@ export default function RouterPanel() {
         selectedDeviceName: targetDev,
         newCustomName: customLabelInput.trim() || "Stream Mix",
       });
+      customLabelDirtyRef.current = false;
       setRenameFeedback({ ok: true, msg });
       await refreshRouter();
     } catch (e) {

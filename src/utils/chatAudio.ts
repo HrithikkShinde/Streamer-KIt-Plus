@@ -28,32 +28,51 @@ if (typeof window !== "undefined") {
   window.addEventListener("keydown", unlock, { once: true });
 }
 
-export function playMuteBeep(muted: boolean) {
+function withRunningAudioContext(play: (ctx: AudioContext) => void) {
   const ctx = getAudioContext();
-  if (!ctx || ctx.state !== "running") return;
-  const now = ctx.currentTime;
-  try {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    if (muted) {
-      // Descending double-tone = MIC MUTED
-      osc.frequency.setValueAtTime(620, now);
-      osc.frequency.setValueAtTime(420, now + 0.06);
-    } else {
-      // Ascending double-tone = MIC LIVE
-      osc.frequency.setValueAtTime(440, now);
-      osc.frequency.setValueAtTime(660, now + 0.06);
-    }
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.15);
-  } catch {
-    // ignore audio errors
+  if (!ctx) return;
+  if (ctx.state === "running") {
+    play(ctx);
+    return;
   }
+  if (ctx.state === "suspended") {
+    ctx
+      .resume()
+      .then(() => {
+        if (ctx.state === "running") {
+          play(ctx);
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+export function playMuteBeep(muted: boolean) {
+  withRunningAudioContext((ctx) => {
+    const now = ctx.currentTime;
+    try {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      if (muted) {
+        // Descending double-tone = MIC MUTED
+        osc.frequency.setValueAtTime(620, now);
+        osc.frequency.setValueAtTime(420, now + 0.06);
+      } else {
+        // Ascending double-tone = MIC LIVE
+        osc.frequency.setValueAtTime(440, now);
+        osc.frequency.setValueAtTime(660, now + 0.06);
+      }
+      gain.gain.setValueAtTime(0.14, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.15);
+    } catch {
+      // ignore audio errors
+    }
+  });
 }
 
 export function playHeadphoneChime(
@@ -61,100 +80,99 @@ export function playHeadphoneChime(
   volume: number = 0.45,
   platform: string = "twitch"
 ) {
-  const ctx = getAudioContext();
-  if (!ctx || ctx.state !== "running") return;
+  withRunningAudioContext((ctx) => {
+    const now = ctx.currentTime;
+    const clampedVol = Math.max(0.02, Math.min(1.0, volume));
 
-  const now = ctx.currentTime;
-  const clampedVol = Math.max(0.02, Math.min(1.0, volume));
+    try {
+      if (style === "crystal_tick") {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(920, now);
+        osc.frequency.exponentialRampToValueAtTime(1380, now + 0.08);
+        gain.gain.setValueAtTime(clampedVol * 0.22, now);
+        gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.15);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.16);
+        return;
+      }
 
-  try {
-    if (style === "crystal_tick") {
+      if (style === "platform_tone") {
+        const freqs: Record<string, [number, number]> = {
+          twitch: [440, 659.25], // A4 -> E5
+          "yt-h": [523.25, 659.25], // C5 -> E5
+          "yt-v": [587.33, 783.99], // D5 -> G5
+          kick: [493.88, 739.99], // B4 -> F#5
+        };
+        const [f1, f2] = freqs[platform] ?? [440, 660];
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(f1, now);
+        osc.frequency.setValueAtTime(f2, now + 0.055);
+        gain.gain.setValueAtTime(clampedVol * 0.2, now);
+        gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.17);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.18);
+        return;
+      }
+
+      // Default: "soft_pop" — warm low-fatigue ear-candy bubble pop that never masks FPS footsteps
       const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
       const gain = ctx.createGain();
+
       osc.type = "sine";
-      osc.frequency.setValueAtTime(920, now);
-      osc.frequency.exponentialRampToValueAtTime(1380, now + 0.08);
-      gain.gain.setValueAtTime(clampedVol * 0.22, now);
-      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.15);
-      osc.connect(gain);
+      osc.frequency.setValueAtTime(290, now);
+      osc.frequency.exponentialRampToValueAtTime(540, now + 0.065);
+
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(1100, now);
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(clampedVol * 0.32, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.095);
+
+      osc.connect(filter);
+      filter.connect(gain);
       gain.connect(ctx.destination);
       osc.start(now);
-      osc.stop(now + 0.16);
-      return;
+      osc.stop(now + 0.105);
+    } catch {
+      // ignore audio context errors
     }
-
-    if (style === "platform_tone") {
-      const freqs: Record<string, [number, number]> = {
-        twitch: [440, 659.25], // A4 -> E5
-        "yt-h": [523.25, 659.25], // C5 -> E5
-        "yt-v": [587.33, 783.99], // D5 -> G5
-        kick: [493.88, 739.99], // B4 -> F#5
-      };
-      const [f1, f2] = freqs[platform] ?? [440, 660];
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(f1, now);
-      osc.frequency.setValueAtTime(f2, now + 0.055);
-      gain.gain.setValueAtTime(clampedVol * 0.2, now);
-      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.17);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.18);
-      return;
-    }
-
-    // Default: "soft_pop" — warm low-fatigue ear-candy bubble pop that never masks FPS footsteps
-    const osc = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
-    const gain = ctx.createGain();
-
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(290, now);
-    osc.frequency.exponentialRampToValueAtTime(540, now + 0.065);
-
-    filter.type = "lowpass";
-    filter.frequency.setValueAtTime(1100, now);
-
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(clampedVol * 0.32, now + 0.01);
-    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.095);
-
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.105);
-  } catch {
-    // ignore audio context errors
-  }
+  });
 }
 
 export function playAlertChime(volume: number = 0.45) {
-  const ctx = getAudioContext();
-  if (!ctx || ctx.state !== "running") return;
-  const now = ctx.currentTime;
-  const clampedVol = Math.max(0.02, Math.min(1.0, volume));
-  try {
-    const notes = [523.25, 659.25, 783.99]; // C5 -> E5 -> G5 soft celebratory triad
-    notes.forEach((freq, idx) => {
-      const t = now + idx * 0.06;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(freq, t);
-      gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(clampedVol * 0.22, t + 0.012);
-      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.16);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(t);
-      osc.stop(t + 0.17);
-    });
-  } catch {
-    // ignore audio context errors
-  }
+  withRunningAudioContext((ctx) => {
+    const now = ctx.currentTime;
+    const clampedVol = Math.max(0.02, Math.min(1.0, volume));
+    try {
+      const notes = [523.25, 659.25, 783.99]; // C5 -> E5 -> G5 soft celebratory triad
+      notes.forEach((freq, idx) => {
+        const t = now + idx * 0.06;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(clampedVol * 0.22, t + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.16);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.17);
+      });
+    } catch {
+      // ignore audio context errors
+    }
+  });
 }
 
 export function isChatAlertEvent(msg: ChatMessage): boolean {
