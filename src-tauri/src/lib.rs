@@ -120,8 +120,30 @@ fn position_volume_mixer_near_tray(win: &tauri::WebviewWindow) {
     }
 }
 
-fn show_volume_mixer_window(app: &AppHandle) {
+fn ensure_volume_mixer_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     if let Some(win) = app.get_webview_window("volume-mixer") {
+        return Some(win);
+    }
+    tauri::WebviewWindowBuilder::new(
+        app,
+        "volume-mixer",
+        tauri::WebviewUrl::App("index.html?view=volume-mixer".into()),
+    )
+    .title("Streamer Kit — Volume Mixer")
+    .inner_size(560.0, 368.0)
+    .resizable(false)
+    .decorations(false)
+    .transparent(false)
+    .shadow(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(false)
+    .build()
+    .ok()
+}
+
+fn show_volume_mixer_window(app: &AppHandle) {
+    if let Some(win) = ensure_volume_mixer_window(app) {
         let _ = win.set_skip_taskbar(true);
         let _ = win.set_always_on_top(true);
         position_volume_mixer_near_tray(&win);
@@ -158,6 +180,8 @@ fn toggle_volume_mixer_window(app: &AppHandle) {
         } else {
             show_volume_mixer_window(app);
         }
+    } else {
+        show_volume_mixer_window(app);
     }
 }
 

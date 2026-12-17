@@ -37,20 +37,6 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "visible": false
-      },
-      {
-        "label": "volume-mixer",
-        "title": "Streamer Kit — Volume Mixer",
-        "url": "index.html?view=volume-mixer",
-        "width": 560,
-        "height": 368,
-        "resizable": false,
-        "decorations": false,
-        "transparent": false,
-        "shadow": true,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "visible": false
       }
     ],
     "security": {
