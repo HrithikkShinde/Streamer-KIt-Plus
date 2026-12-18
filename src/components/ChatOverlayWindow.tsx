@@ -154,6 +154,7 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
     messages.some((m) => nowTick - (m.receivedAt ?? nowTick) < fadeMs + 1000);
   const autoFadeActive =
     inDesktopRuntime &&
+    (embedded || overlayState.visible) &&
     locked &&
     !isPeeking &&
     fadeMs > 0 &&

@@ -463,11 +463,9 @@ export default function MicPanel() {
     let metersInFlight = false;
     const unlistenPromise = listen<MicDspSettings>("mic-settings-updated", (ev) => {
       if (cancelled) return;
-      if (persistSettingsTimerRef.current !== null) {
-        clearTimeout(persistSettingsTimerRef.current);
-        persistSettingsTimerRef.current = null;
+      if (pendingSettingsRef.current !== null || persistSettingsTimerRef.current !== null) {
+        return;
       }
-      pendingSettingsRef.current = null;
       settingsRef.current = ev.payload;
       setSettings(ev.payload);
       if (micInitCache) {
@@ -844,7 +842,7 @@ export default function MicPanel() {
     setDraggingIdx(null);
     const latest = settingsRef.current;
     if (latest) {
-      void pushSettings(latest, false);
+      void pushSettings(latest, true);
     }
   };
 

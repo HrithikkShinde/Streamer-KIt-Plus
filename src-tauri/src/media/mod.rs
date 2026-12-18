@@ -453,7 +453,12 @@ fn poll_gsmtc(
         })
         .unwrap_or((0.0, 0.0));
 
-    let key = format!("{app_id}|{title}|{artist}");
+    let display_title = if title.is_empty() {
+        "Unknown Track".to_string()
+    } else {
+        title
+    };
+    let key = format!("{app_id}|{display_title}|{artist}");
     let thumbnail_data_url = if key == last_key && cached_thumb.is_some() {
         cached_thumb.clone()
     } else if let Ok(thumb_ref) = props.Thumbnail() {
@@ -499,11 +504,7 @@ fn poll_gsmtc(
     };
 
     Some(NowPlayingInfo {
-        title: if title.is_empty() {
-            "Unknown Track".into()
-        } else {
-            title
-        },
+        title: display_title,
         artist,
         album,
         source_app: app_id,

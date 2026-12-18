@@ -31,17 +31,19 @@ function notifyEmoteListeners(): void {
   }
 }
 
+function subscribeEmotes(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+}
+
+function getEmoteVersion(): number {
+  return emoteVersion;
+}
+
 export function useEmotesVersion(): number {
-  return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => {
-        listeners.delete(cb);
-      };
-    },
-    () => emoteVersion,
-    () => emoteVersion
-  );
+  return useSyncExternalStore(subscribeEmotes, getEmoteVersion, getEmoteVersion);
 }
 
 export function isSafeEmoteUrl(raw: unknown): string | null {
@@ -339,6 +341,7 @@ export function renderTextWithEmotes(
         title: seg.value,
         decoding: "async",
         loading: "lazy",
+        referrerPolicy: "no-referrer",
         className: seg.isSticker
           ? "inline-block h-[2.6em] w-auto align-middle mx-1 rounded"
           : "inline-block h-[1.35em] w-auto align-middle mx-0.5",

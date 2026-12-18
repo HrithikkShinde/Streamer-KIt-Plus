@@ -34,6 +34,7 @@ pub struct MicTrayIconSet {
 
 impl MicTrayIconSet {
     pub fn new(size: u32) -> Self {
+        let size = size.max(16);
         Self {
             size,
             live_idle: render_mic_icon_rgba(MicTrayVisualState::LiveIdle, size),

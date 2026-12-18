@@ -1020,9 +1020,9 @@ impl MicDspProcessor {
                 if active_primary_voice && current_lufs > -40.0 {
                     let err_db = (cfg.broadcast.target_lufs - current_lufs).clamp(-8.0, 4.0);
                     let agc_c = if err_db < self.agc_gain_db {
-                        1.0 - (-1.0 / (0.080 * DSP_SAMPLE_RATE)).exp()
+                        DSP_SMOOTH.agc_att
                     } else {
-                        1.0 - (-1.0 / (0.280 * DSP_SAMPLE_RATE)).exp()
+                        DSP_SMOOTH.agc_rel
                     };
                     self.agc_gain_db += agc_c * (err_db - self.agc_gain_db);
                 }
@@ -1048,15 +1048,19 @@ impl MicDspProcessor {
 
                 let level = x.abs();
                 // Optical vocal body envelope (15ms attack, 150ms release)
-                let att = 1.0 - (-1.0 / (0.015 * DSP_SAMPLE_RATE)).exp();
-                let rel = 1.0 - (-1.0 / (0.150 * DSP_SAMPLE_RATE)).exp();
-                let c = if level > self.comp_env { att } else { rel };
+                let c = if level > self.comp_env {
+                    DSP_SMOOTH.comp_att
+                } else {
+                    DSP_SMOOTH.comp_rel
+                };
                 self.comp_env += c * (level - self.comp_env);
 
                 // Fast 0.5ms transient peak catcher so 2ms keyboard clicks NEVER slip through uncompressed!
-                let f_att = 1.0 - (-1.0 / (0.0005 * DSP_SAMPLE_RATE)).exp();
-                let f_rel = 1.0 - (-1.0 / (0.025 * DSP_SAMPLE_RATE)).exp();
-                let fc = if level > self.comp_fast_peak { f_att } else { f_rel };
+                let fc = if level > self.comp_fast_peak {
+                    DSP_SMOOTH.comp_fast_att
+                } else {
+                    DSP_SMOOTH.comp_fast_rel
+                };
                 self.comp_fast_peak += fc * (level - self.comp_fast_peak);
 
                 let detect_lin = self.comp_env.max(self.comp_fast_peak * 0.72);
@@ -1082,9 +1086,9 @@ impl MicDspProcessor {
 
                 let target_comp_gain = 10.0_f32.powf((makeup_db - gr_db) / 20.0);
                 let cg_smooth = if target_comp_gain < self.comp_gain_smooth {
-                    1.0 - (-1.0 / (0.002 * DSP_SAMPLE_RATE)).exp()
+                    DSP_SMOOTH.comp_gain_att
                 } else {
-                    1.0 - (-1.0 / (0.035 * DSP_SAMPLE_RATE)).exp()
+                    DSP_SMOOTH.comp_gain_rel
                 };
                 self.comp_gain_smooth += cg_smooth * (target_comp_gain - self.comp_gain_smooth);
 
@@ -1146,9 +1150,9 @@ impl MicDspProcessor {
                 1.0
             };
             let lim_c = if needed_gain < self.limiter_gain {
-                1.0 - (-1.0 / (0.0008 * DSP_SAMPLE_RATE)).exp()
+                DSP_SMOOTH.lim_att
             } else {
-                1.0 - (-1.0 / (0.060 * DSP_SAMPLE_RATE)).exp()
+                DSP_SMOOTH.lim_rel
             };
             self.limiter_gain += lim_c * (needed_gain - self.limiter_gain);
 
@@ -1161,11 +1165,41 @@ impl MicDspProcessor {
     }
 }
 
+struct DspSmoothCoeffs {
+    agc_att: f32,
+    agc_rel: f32,
+    comp_att: f32,
+    comp_rel: f32,
+    comp_fast_att: f32,
+    comp_fast_rel: f32,
+    comp_gain_att: f32,
+    comp_gain_rel: f32,
+    lim_att: f32,
+    lim_rel: f32,
+}
+
+static DSP_SMOOTH: once_cell::sync::Lazy<DspSmoothCoeffs> = once_cell::sync::Lazy::new(|| {
+    let coeff = |secs: f32| 1.0 - (-1.0 / (secs * DSP_SAMPLE_RATE)).exp();
+    DspSmoothCoeffs {
+        agc_att: coeff(0.080),
+        agc_rel: coeff(0.280),
+        comp_att: coeff(0.015),
+        comp_rel: coeff(0.150),
+        comp_fast_att: coeff(0.0005),
+        comp_fast_rel: coeff(0.025),
+        comp_gain_att: coeff(0.002),
+        comp_gain_rel: coeff(0.035),
+        lim_att: coeff(0.0008),
+        lim_rel: coeff(0.060),
+    }
+});
+
 struct LinearResampler {
     ratio: f64,
     pos: f64,
     prev: f32,
     aa_lpf: Biquad,
+    scratch: Vec<f32>,
 }
 
 impl LinearResampler {
@@ -1188,6 +1222,7 @@ impl LinearResampler {
             pos: 0.0,
             prev: 0.0,
             aa_lpf,
+            scratch: Vec::with_capacity(1024),
         }
     }
 
@@ -1202,22 +1237,23 @@ impl LinearResampler {
         if input.is_empty() {
             return;
         }
-        let filtered: Vec<f32> = input.iter().map(|&s| self.aa_lpf.process(s)).collect();
-        let len = filtered.len() as f64;
+        self.scratch.clear();
+        self.scratch.extend(input.iter().map(|&s| self.aa_lpf.process(s)));
+        let len = self.scratch.len() as f64;
         while self.pos < len {
             let idx = self.pos.floor() as isize;
             let frac = (self.pos - idx as f64) as f32;
             let s0 = if idx <= 0 {
                 self.prev
             } else {
-                filtered[(idx - 1) as usize]
+                self.scratch[(idx - 1) as usize]
             };
-            let s1 = filtered[(idx.clamp(0, filtered.len() as isize - 1)) as usize];
+            let s1 = self.scratch[(idx.clamp(0, self.scratch.len() as isize - 1)) as usize];
             out.push(s0 + (s1 - s0) * frac);
             self.pos += self.ratio;
         }
         self.pos -= len;
-        self.prev = *filtered.last().unwrap_or(&0.0);
+        self.prev = *self.scratch.last().unwrap_or(&0.0);
     }
 }
 

@@ -617,12 +617,7 @@ async fn chat_overlay_html() -> Html<&'static str> {
         }
       }
     }
-    const textStr = String(rawText || '').replace(/\[emote:(\d{1,16}):([^\s[\]]{1,64})\]/g, (_, id, name) => {
-      if (!localMap.has(name)) {
-        localMap.set(name, { url: `https://files.kick.com/emotes/${id}/fullsize`, isSticker: false });
-      }
-      return ` ${name} `;
-    });
+    const textStr = String(rawText || '');
     const parts = textStr.split(/(\s+)/);
     for (const part of parts) {
       if (!part) continue;
@@ -695,7 +690,7 @@ async fn chat_overlay_html() -> Html<&'static str> {
         }
       }
       const plat = safePlatform(m.platform);
-      const evType = typeof m.event_type === 'string' && ALLOWED_EVENTS[m.event_type] ? m.event_type : '';
+      const evType = typeof m.event_type === 'string' && Object.prototype.hasOwnProperty.call(ALLOWED_EVENTS, m.event_type) ? m.event_type : '';
       const el = document.createElement('div');
       el.className = evType ? `msg ${plat} ev-${evType}` : `msg ${plat}`;
       const badge = document.createElement('span');

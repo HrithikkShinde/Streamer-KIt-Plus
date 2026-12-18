@@ -14,14 +14,14 @@ export function getChatEventKind(msg: ChatMessage): string | null {
   if (msg.event_type && msg.event_type.trim().length > 0) {
     return msg.event_type.trim().toLowerCase();
   }
+  // Only fall back to explicit event-only badges (never permanent viewer badges like
+  // "bits", "sub", or "member", which appear on every ordinary chat message).
   const lowerBadges = msg.badges.map((b) => b.toLowerCase());
   if (lowerBadges.includes("superchat")) return "superchat";
   if (lowerBadges.includes("supersticker")) return "supersticker";
-  if (lowerBadges.includes("bits")) return "bits";
   if (lowerBadges.includes("raid")) return "raid";
   if (lowerBadges.includes("gift")) return "gift_sub";
-  if (lowerBadges.includes("sub") || lowerBadges.includes("resub")) return "sub";
-  if (lowerBadges.includes("member")) return "membership";
+  if (lowerBadges.includes("resub")) return "sub";
   if (lowerBadges.includes("announcement")) return "announcement";
   return null;
 }

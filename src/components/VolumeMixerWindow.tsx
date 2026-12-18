@@ -355,6 +355,9 @@ export default function VolumeMixerWindow({
     invoke("hide_volume_mixer").catch(() => {});
   }, [embedded, onClose, flushPendingPersists]);
 
+  const handleCloseRef = useRef(handleClose);
+  handleCloseRef.current = handleClose;
+
   const handleOpenFullMixer = useCallback(() => {
     flushPendingPersists();
     if (embedded && onOpenFullMixer) {
@@ -370,10 +373,15 @@ export default function VolumeMixerWindow({
     let cancelled = false;
 
     const loadInstant = () => {
+      const seqBefore = mutationSeqRef.current;
       invoke<RouterState>("get_router_state_instant")
         .catch(() => invoke<RouterState>("refresh_router_apps"))
         .then((st) => {
-          if (!cancelled) {
+          if (
+            !cancelled &&
+            activeMutationsRef.current === 0 &&
+            mutationSeqRef.current === seqBefore
+          ) {
             stateRef.current = st;
             setState(st);
           }
@@ -422,7 +430,7 @@ export default function VolumeMixerWindow({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        handleClose();
+        handleCloseRef.current();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -435,7 +443,7 @@ export default function VolumeMixerWindow({
       unlistenState.then((f) => f()).catch(() => {});
       unlistenVis.then((f) => f()).catch(() => {});
     };
-  }, [canRunRuntime, embedded, flushPendingPersists, handleClose]);
+  }, [canRunRuntime, embedded, flushPendingPersists]);
 
   // Poll live meters & instant snapshot ONLY while visible (0% CPU while hidden in tray)
   useEffect(() => {

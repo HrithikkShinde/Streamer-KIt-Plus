@@ -74,6 +74,7 @@ fn restore_main_window(app: &AppHandle, always_hide_taskbar: bool) {
             }
         }
         let _ = win.set_focus();
+        MAIN_WINDOW_VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -120,11 +121,27 @@ fn position_volume_mixer_near_tray(win: &tauri::WebviewWindow) {
     }
 }
 
+static VOLUME_MIXER_CREATING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static MAIN_WINDOW_VISIBLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
 fn ensure_volume_mixer_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     if let Some(win) = app.get_webview_window("volume-mixer") {
         return Some(win);
     }
-    tauri::WebviewWindowBuilder::new(
+    if VOLUME_MIXER_CREATING
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .is_err()
+    {
+        return app.get_webview_window("volume-mixer");
+    }
+    let created = tauri::WebviewWindowBuilder::new(
         app,
         "volume-mixer",
         tauri::WebviewUrl::App("index.html?view=volume-mixer".into()),
@@ -139,7 +156,9 @@ fn ensure_volume_mixer_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     .skip_taskbar(true)
     .visible(false)
     .build()
-    .ok()
+    .ok();
+    VOLUME_MIXER_CREATING.store(false, std::sync::atomic::Ordering::SeqCst);
+    created
 }
 
 fn show_volume_mixer_window(app: &AppHandle) {
@@ -293,10 +312,14 @@ fn get_app_settings(state: State<'_, AppState>) -> AppGlobalSettings {
 
 #[tauri::command]
 fn update_app_settings(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     settings: AppGlobalSettings,
 ) -> Result<AppGlobalSettings, String> {
+    if window.label() != "main" {
+        return Err("Updating app settings is only permitted from the main window.".into());
+    }
     let saved = state.app_settings.try_update(settings)?;
     state.mic.set_ultra_low_latency(saved.ultra_low_latency);
 
@@ -337,6 +360,7 @@ async fn check_for_updates() -> Result<UpdateCheckResult, String> {
 
 #[tauri::command]
 async fn install_release_version(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     asset_url: String,
@@ -344,6 +368,9 @@ async fn install_release_version(
     tag_name: String,
     expected_sha256: Option<String>,
 ) -> Result<String, String> {
+    if window.label() != "main" {
+        return Err("Installing updates is only permitted from the main window.".into());
+    }
     let msg = download_and_launch_installer(
         &asset_url,
         &asset_name,
@@ -539,8 +566,11 @@ fn apply_mic_preset(state: State<'_, AppState>, preset_id: String) -> Option<Mic
 }
 
 #[tauri::command]
-fn toggle_mic_monitor(state: State<'_, AppState>) -> Result<bool, String> {
-    state.mic.toggle_monitor()
+async fn toggle_mic_monitor(state: State<'_, AppState>) -> Result<bool, String> {
+    let mic = state.mic.clone();
+    tokio::task::spawn_blocking(move || mic.toggle_monitor())
+        .await
+        .map_err(|e| format!("Failed to toggle mic monitor: {e}"))?
 }
 
 #[tauri::command]
@@ -584,8 +614,11 @@ async fn start_mic_engine(
 }
 
 #[tauri::command]
-fn stop_mic_engine(state: State<'_, AppState>) {
-    state.mic.set_user_stopped();
+async fn stop_mic_engine(state: State<'_, AppState>) -> Result<(), String> {
+    let mic = state.mic.clone();
+    tokio::task::spawn_blocking(move || mic.set_user_stopped())
+        .await
+        .map_err(|e| format!("Failed to stop AI mic engine: {e}"))
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1018,7 +1051,7 @@ fn get_router_meters(state: State<'_, AppState>) -> RouterMeterSnapshot {
 }
 
 #[tauri::command]
-fn open_volume_mixer(app: AppHandle) {
+async fn open_volume_mixer(app: AppHandle) {
     show_volume_mixer_window(&app);
 }
 
@@ -1036,15 +1069,20 @@ fn open_main_router(app: AppHandle, state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn update_router_strip(
+async fn update_router_strip(
     app: AppHandle,
     state: State<'_, AppState>,
     strip: StripConfig,
     persist: Option<bool>,
-) -> RouterState {
-    let updated = state.router.update_strip(strip, persist.unwrap_or(true));
+) -> Result<RouterState, String> {
+    let router = state.router.clone();
+    let should_persist = persist.unwrap_or(true);
+    let updated =
+        tokio::task::spawn_blocking(move || router.update_strip(strip, should_persist))
+            .await
+            .map_err(|e| format!("Failed to update strip: {e}"))?;
     let _ = app.emit("router-state-updated", &updated);
-    updated
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -1063,7 +1101,7 @@ async fn assign_router_app(
 }
 
 #[tauri::command]
-fn update_router_master(
+async fn update_router_master(
     app: AppHandle,
     state: State<'_, AppState>,
     monitor_master_volume: f32,
@@ -1073,18 +1111,24 @@ fn update_router_master(
     preview_stream_in_headphones: bool,
     auto_duck_enabled: bool,
     persist: Option<bool>,
-) -> RouterState {
-    let updated = state.router.update_master(
-        monitor_master_volume,
-        stream_master_volume,
-        monitor_master_muted,
-        stream_privacy_shield,
-        preview_stream_in_headphones,
-        auto_duck_enabled,
-        persist.unwrap_or(true),
-    );
+) -> Result<RouterState, String> {
+    let router = state.router.clone();
+    let should_persist = persist.unwrap_or(true);
+    let updated = tokio::task::spawn_blocking(move || {
+        router.update_master(
+            monitor_master_volume,
+            stream_master_volume,
+            monitor_master_muted,
+            stream_privacy_shield,
+            preview_stream_in_headphones,
+            auto_duck_enabled,
+            should_persist,
+        )
+    })
+    .await
+    .map_err(|e| format!("Failed to update router master: {e}"))?;
     let _ = app.emit("router-state-updated", &updated);
-    updated
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -2008,6 +2052,7 @@ pub fn run() {
                         api.prevent_close();
                         let _ = window.set_skip_taskbar(true);
                         let _ = window.hide();
+                        MAIN_WINDOW_VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
                     } else {
                         flush_auto_backup_on_exit(
                             &app_settings_win_evt,
@@ -2170,7 +2215,10 @@ pub fn run() {
                         restore_main_window(app_handle, c.always_hide_from_taskbar);
                     }
                     "volume_mixer" => {
-                        toggle_volume_mixer_window(app_handle);
+                        let h = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            toggle_volume_mixer_window(&h);
+                        });
                     }
                     "toggle_streamer_mode" => {
                         let h = app_handle.clone();
@@ -2293,10 +2341,8 @@ pub fn run() {
                             tray_icon::MicTrayVisualState::LiveIdle
                         };
 
-                        let main_visible = handle_icon
-                            .get_webview_window("main")
-                            .and_then(|w| w.is_visible().ok())
-                            .unwrap_or(false);
+                        let main_visible =
+                            MAIN_WINDOW_VISIBLE.load(std::sync::atomic::Ordering::Relaxed);
 
                         if next_state != last_state {
                             last_state = next_state;
@@ -2439,8 +2485,10 @@ pub fn run() {
                     use windows::Win32::Foundation::{HWND, POINT, RECT};
                     use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 
+                    let mut idle_wait = false;
                     loop {
-                        tokio::time::sleep(std::time::Duration::from_millis(65)).await;
+                        let sleep_ms = if idle_wait { 500 } else { 65 };
+                        tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
                         let dodge_enabled = chat_dodge
                             .config
                             .lock()
@@ -2453,6 +2501,7 @@ pub fn run() {
                             .unwrap_or((false, false, false));
 
                         if !vis || !locked || !dodge_enabled {
+                            idle_wait = true;
                             if prev_hover {
                                 if let Ok(mut ov) = chat_dodge.overlay_state.lock() {
                                     ov.cursor_hovering = false;
@@ -2461,6 +2510,7 @@ pub fn run() {
                             }
                             continue;
                         }
+                        idle_wait = false;
 
                         let mut is_inside = false;
                         if let Some(win) = handle_dodge.get_webview_window("chat-overlay") {

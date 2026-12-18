@@ -40,6 +40,12 @@ impl ProcessAudioTap {
     }
 }
 
+impl Drop for ProcessAudioTap {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 #[cfg(windows)]
 fn run_process_loopback_thread(
     target_pid: u32,

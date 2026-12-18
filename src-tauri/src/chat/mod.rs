@@ -477,27 +477,27 @@ fn sanitize_channel_slug(raw: &str, allow_dash: bool) -> String {
 }
 
 fn extract_twitch_channel(input: &str) -> String {
-    let s = input.trim().trim_end_matches('/');
+    let s = input.trim().trim_end_matches('/').to_ascii_lowercase();
     if s.is_empty() {
         return String::new();
     }
     let candidate = if let Some(pos) = s.find("twitch.tv/") {
         s[pos + 10..].split(['/', '?']).next().unwrap_or("")
     } else {
-        s
+        s.as_str()
     };
     sanitize_channel_slug(candidate.trim_start_matches('#'), false)
 }
 
 fn extract_kick_channel(input: &str) -> String {
-    let s = input.trim().trim_end_matches('/');
+    let s = input.trim().trim_end_matches('/').to_ascii_lowercase();
     if s.is_empty() {
         return String::new();
     }
     let candidate = if let Some(pos) = s.find("kick.com/") {
         s[pos + 9..].split(['/', '?']).next().unwrap_or("")
     } else {
-        s
+        s.as_str()
     };
     sanitize_channel_slug(candidate, true)
 }
