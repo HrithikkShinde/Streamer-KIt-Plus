@@ -1,0 +1,27 @@
+{
+  "checks": [
+    {
+      "name": "audit-report.md exists",
+      "type": "file_exists",
+      "path": ".devteam/out/audit-report.md"
+    },
+    {
+      "name": "audit-report.md includes Verification section",
+      "type": "file_contains",
+      "path": ".devteam/out/audit-report.md",
+      "contains": "## Verification"
+    },
+    {
+      "name": "Frontend test, lint, and build pass",
+      "type": "exit_zero",
+      "command": "npm.cmd run test && npm.cmd run lint && npm.cmd run build",
+      "timeout": 150
+    },
+    {
+      "name": "Rust unit tests pass",
+      "type": "exit_zero",
+      "command": "cargo +stable-x86_64-pc-windows-gnu test --manifest-path src-tauri/Cargo.toml",
+      "timeout": 420
+    }
+  ]
+}

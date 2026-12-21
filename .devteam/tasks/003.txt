@@ -1,0 +1,22 @@
+ID: 003
+Title: Rust MAIN_WINDOW_VISIBLE sync, privileged IPC window guards, and OBS overlay headers
+Deliverable: Updated src-tauri/src/lib.rs, src-tauri/capabilities/default.json, src-tauri/capabilities/secondary-windows.json, and src-tauri/src/server/mod.rs
+Inputs: src-tauri/src/lib.rs, src-tauri/capabilities/default.json, src-tauri/src/server/mod.rs
+Allowed write paths: src-tauri/src/lib.rs, src-tauri/capabilities/default.json, src-tauri/capabilities/secondary-windows.json, src-tauri/src/server/mod.rs
+Contract: Keep MAIN_WINDOW_VISIBLE accurate on minimize/autostart, enforce main-window-only access on privileged IPC commands, least-privilege capabilities for secondary windows, and security headers on local OBS overlay HTTP responses
+Judge: python D:\dev-harness\judge\judge.py 003
+Done means: judge score 100% (all checks + cargo test exit 0)
+Depends on: 002
+Read lessons: all
+Exact line hints (read only these ranges to be fast):
+- src-tauri/src/lib.rs:
+  - ~L955-975: `send_discord_keybind_after_delay` -> add `window: tauri::WebviewWindow` and `if window.label() != "main" { return Err("Only permitted from the main window.".into()); }`
+  - ~L1150-1275: `auto_setup_obs_audio`, `rename_stream_cable_windows`, `install_bundled_stream_driver`, `open_external_link` -> add `window: tauri::WebviewWindow` and main-window label guard (for `open_external_link` return early if `window.label() != "main"`).
+  - ~L1938-2030: `export_full_backup`, `save_backup_to_folder` -> add `window: tauri::WebviewWindow` and main-window label guard.
+  - ~L2070-2105: `WindowEvent::Resized` (after `window.hide()`) and `setup()` (after `main_win.hide()`) -> add `MAIN_WINDOW_VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);`.
+- src-tauri/capabilities/default.json: change `"windows"` to `["main"]`.
+- src-tauri/capabilities/secondary-windows.json: create new file with `"$schema": "../gen/schemas/desktop-schema.json"`, `"identifier": "secondary-windows"`, `"description": "Least-privilege capabilities for overlay and volume mixer windows"`, `"windows": ["chat-overlay", "volume-mixer"]`, `"permissions": ["core:default", "core:window:allow-start-dragging"]`.
+- src-tauri/src/server/mod.rs:
+  - ~L504 (`chat_overlay_html`), ~L737 (`now_playing_overlay_html`), and audio HTML handlers (`stream_audio_html`, `vod_audio_html`, `music_audio_html`): return `([(header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::REFERRER_POLICY, "no-referrer")], Html(...))` (using `impl IntoResponse`).
+  - ~L788 in `now_playing_overlay_html`: add `referrerpolicy="no-referrer"` to `<img id="art" class="art" src="" alt="" referrerpolicy="no-referrer" />`.
+- Do NOT run full cargo test if slow — just `cargo +stable-x86_64-pc-windows-gnu check --manifest-path src-tauri/Cargo.toml` to verify compilation quickly; the judge will run the full test suite.

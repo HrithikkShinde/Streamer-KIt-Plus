@@ -1,0 +1,18 @@
+ID: 001
+Title: Chat Overlay full transparency, strip Min/Max/Close, and Alt+F4 protection
+Deliverable: Updated src-tauri/tauri.conf.json, src-tauri/Cargo.toml, and src-tauri/src/lib.rs with Chat Overlay full DWM transparency, Min/Max/Close buttons stripped, apply_ghost_hud_win32_flags called after win.show(), and CloseRequested intercepted on chat-overlay
+Inputs: src-tauri/tauri.conf.json, src-tauri/Cargo.toml, src-tauri/src/lib.rs
+Allowed write paths: src-tauri/tauri.conf.json, src-tauri/Cargo.toml, src-tauri/src/lib.rs
+Contract: Preserve all existing Rust unit tests; keep Ghost HUD borderless, transparent, and capture-hidden on Windows
+Judge: python D:\dev-harness\judge\judge.py 001
+Done means: judge score 100% (all checks pass and cargo +stable-x86_64-pc-windows-gnu test --manifest-path src-tauri/Cargo.toml exits 0)
+Depends on: none
+Read lessons: all
+Constraints:
+- Note that src-tauri/tauri.conf.json, src-tauri/Cargo.toml, and apply_ghost_hud_win32_flags / apply_overlay_visibility_internal / apply_overlay_clickthrough_internal in src-tauri/src/lib.rs already have initial edits in the working tree. Inspect them and verify:
+  1. src-tauri/tauri.conf.json sets "minimizable": false, "maximizable": false, "closable": false on "chat-overlay".
+  2. src-tauri/Cargo.toml includes "Win32_Graphics_Gdi" in windows features.
+  3. apply_ghost_hud_win32_flags does NOT use DWMNCRP_DISABLED (uses DWMNCRP_ENABLED = 2 + DwmEnableBlurBehindWindow with CreateRectRgn(0, 0, -1, -1)), strips WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX, and runs AFTER win.show() / win.set_ignore_cursor_events().
+  4. In on_window_event in src-tauri/src/lib.rs, intercept WindowEvent::CloseRequested for window.label() == "chat-overlay": call api.prevent_close(), hide the window, and update chat_win_evt.overlay_state (visible = false, cursor_hovering = false, peeking = false) + sync_and_emit_overlay_state(&window.app_handle(), &chat_win_evt) so Alt+F4 can never destroy the chat overlay.
+- Do NOT touch src/utils/__tests__/core.test.ts (that is Task 004).
+- Run `cargo +stable-x86_64-pc-windows-gnu test --manifest-path src-tauri/Cargo.toml` and ensure all tests pass.

@@ -1,0 +1,7 @@
+﻿{
+    "harness":  "D:\\dev-harness",
+    "projectRoot":  "D:\\Antigraviy Projects\\Streamer-KIt-Plus",
+    "writeScope":  "D:\\Antigraviy Projects\\Streamer-KIt-Plus",
+    "model":  "local-qwen4/qwen4-35b-a3b-gsq-rco-iq3_xxs",
+    "created":  "2026-12-20T22:42:21.1352484+05:30"
+}

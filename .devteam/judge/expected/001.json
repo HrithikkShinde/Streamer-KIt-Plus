@@ -1,0 +1,46 @@
+{
+  "checks": [
+    {
+      "name": "chat-overlay sets minimizable false in tauri.conf.json",
+      "type": "file_contains",
+      "path": "src-tauri/tauri.conf.json",
+      "contains": "\"minimizable\": false"
+    },
+    {
+      "name": "Cargo.toml includes Win32_Graphics_Gdi",
+      "type": "file_contains",
+      "path": "src-tauri/Cargo.toml",
+      "contains": "Win32_Graphics_Gdi"
+    },
+    {
+      "name": "lib.rs removes DWMNCRP_DISABLED",
+      "type": "file_not_contains",
+      "path": "src-tauri/src/lib.rs",
+      "contains": "DWMNCRP_DISABLED"
+    },
+    {
+      "name": "lib.rs uses DwmEnableBlurBehindWindow and strips WS_MINIMIZEBOX",
+      "type": "file_contains",
+      "path": "src-tauri/src/lib.rs",
+      "contains": "DwmEnableBlurBehindWindow"
+    },
+    {
+      "name": "lib.rs strips WS_MINIMIZEBOX",
+      "type": "file_contains",
+      "path": "src-tauri/src/lib.rs",
+      "contains": "WS_MINIMIZEBOX"
+    },
+    {
+      "name": "lib.rs intercepts CloseRequested on chat-overlay",
+      "type": "file_contains",
+      "path": "src-tauri/src/lib.rs",
+      "contains": "window.label() == \"chat-overlay\""
+    },
+    {
+      "name": "Rust unit tests pass (GNU toolchain)",
+      "type": "exit_zero",
+      "command": "cargo +stable-x86_64-pc-windows-gnu test --manifest-path src-tauri/Cargo.toml",
+      "timeout": 420
+    }
+  ]
+}

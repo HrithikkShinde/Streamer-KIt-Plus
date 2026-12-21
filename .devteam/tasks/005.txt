@@ -1,0 +1,14 @@
+ID: 005
+Title: Full post-fix bug audit, analysis, and final verification report
+Deliverable: .devteam/out/audit-report.md containing full post-fix audit findings, test results, clippy summary, and any remaining issues
+Inputs: git diff main..HEAD, src-tauri/src/, src/
+Allowed write paths: .devteam/out/audit-report.md
+Contract: Read-only audit of the entire codebase after Tasks 001-004; do NOT edit source code
+Judge: python D:\dev-harness\judge\judge.py 005
+Done means: judge score 100% (audit-report.md exists with test/lint/build/clippy verification and Rust + Frontend suites exit 0)
+Depends on: 004
+Read lessons: all
+Constraints:
+- Run `npm.cmd run test`, `npm.cmd run lint`, `npm.cmd run build`, and `cargo +stable-x86_64-pc-windows-gnu test --manifest-path src-tauri/Cargo.toml`.
+- Inspect all modified files from Tasks 001-004 plus `src-tauri/src/router/loopback.rs`, `src-tauri/src/router/mod.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/mic/mod.rs`, and `src/components/`.
+- Write a clear, concise report to `.devteam/out/audit-report.md` with sections: `## Verification`, `## Verified Fixes`, `## Remaining Issues or Risks`.

@@ -1,0 +1,69 @@
+﻿{
+    "tasks":  [
+                  {
+                      "id":  "001",
+                      "title":  "Chat Overlay full transparency, strip Min/Max/Close, and Alt+F4 protection",
+                      "status":  "finished",
+                      "depends_on":  [
+
+                                     ],
+                      "attempts":  1,
+                      "started":  "2026-12-21T16:58:15.2855519+05:30",
+                      "finished":  "2026-12-21T16:58:15.2870664+05:30",
+                      "score":  "",
+                      "log":  ".devteam/logs/001.log"
+                  },
+                  {
+                      "id":  "002",
+                      "title":  "Stream Audio virtual cable auto-retry, virtual-cable output warning, and tap cleanup",
+                      "status":  "timed_out",
+                      "depends_on":  [
+                                         "001"
+                                     ],
+                      "attempts":  1,
+                      "started":  "2026-12-21T17:13:46.0590799+05:30",
+                      "finished":  "2026-12-21T17:13:46.0595933+05:30",
+                      "score":  "",
+                      "log":  ".devteam/logs/002.log"
+                  },
+                  {
+                      "id":  "003",
+                      "title":  "Rust MAIN_WINDOW_VISIBLE sync, privileged IPC window guards, and OBS overlay headers",
+                      "status":  "finished",
+                      "depends_on":  [
+                                         "002"
+                                     ],
+                      "attempts":  1,
+                      "started":  "2026-12-21T17:26:41.2609238+05:30",
+                      "finished":  "2026-12-21T17:26:41.2615214+05:30",
+                      "score":  "",
+                      "log":  ".devteam/logs/003.log"
+                  },
+                  {
+                      "id":  "004",
+                      "title":  "React tray polling pause, mixer/mic/chat bug fixes, and 26/26 Vitest tests green",
+                      "status":  "timed_out",
+                      "depends_on":  [
+                                         "003"
+                                     ],
+                      "attempts":  1,
+                      "started":  "2026-12-21T17:42:23.5578312+05:30",
+                      "finished":  "2026-12-21T17:42:23.5578312+05:30",
+                      "score":  "",
+                      "log":  ".devteam/logs/004.log"
+                  },
+                  {
+                      "id":  "005",
+                      "title":  "Full post-fix bug audit, analysis, and final verification report",
+                      "status":  "timed_out",
+                      "depends_on":  [
+                                         "004"
+                                     ],
+                      "attempts":  1,
+                      "started":  "2026-12-21T17:58:13.9984718+05:30",
+                      "finished":  "2026-12-21T17:58:13.9990027+05:30",
+                      "score":  "",
+                      "log":  ".devteam/logs/005.log"
+                  }
+              ]
+}

@@ -1,0 +1,33 @@
+{
+  "checks": [
+    {
+      "name": "secondary-windows.json capability exists",
+      "type": "file_exists",
+      "path": "src-tauri/capabilities/secondary-windows.json"
+    },
+    {
+      "name": "default.json scoped to main window",
+      "type": "file_not_contains",
+      "path": "src-tauri/capabilities/default.json",
+      "contains": "chat-overlay"
+    },
+    {
+      "name": "server/mod.rs sets X-Content-Type-Options nosniff",
+      "type": "file_contains",
+      "path": "src-tauri/src/server/mod.rs",
+      "contains": "nosniff"
+    },
+    {
+      "name": "server/mod.rs sets referrerpolicy on now-playing art",
+      "type": "file_contains",
+      "path": "src-tauri/src/server/mod.rs",
+      "contains": "referrerpolicy=\"no-referrer\""
+    },
+    {
+      "name": "Rust unit tests pass",
+      "type": "exit_zero",
+      "command": "cargo +stable-x86_64-pc-windows-gnu test --manifest-path src-tauri/Cargo.toml",
+      "timeout": 420
+    }
+  ]
+}

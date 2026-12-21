@@ -1,0 +1,28 @@
+ID: 004
+Title: React tray polling pause, mixer/mic/chat bug fixes, and 26/26 Vitest tests green
+Deliverable: Updated src/utils/chatAudio.ts, src/utils/emotes.ts, src/components/ChatOverlayWindow.tsx, src/components/ChatPanel.tsx, src/components/MicPanel.tsx, src/components/RouterPanel.tsx, src/components/VolumeMixerWindow.tsx, src/App.tsx
+Inputs: src/utils/__tests__/core.test.ts (contains 3 failing TDD tests to make pass)
+Allowed write paths: src/utils/chatAudio.ts, src/utils/emotes.ts, src/components/ChatOverlayWindow.tsx, src/components/ChatPanel.tsx, src/components/MicPanel.tsx, src/components/RouterPanel.tsx, src/components/VolumeMixerWindow.tsx, src/App.tsx
+Contract: Make all 26 Vitest tests pass, eslint clean, tsc && vite build clean
+Judge: python D:\dev-harness\judge\judge.py 004
+Done means: judge score 100% (vitest 26/26 pass, eslint exit 0, tsc && vite build exit 0)
+Depends on: 003
+Read lessons: all
+Constraints:
+1. src/utils/chatAudio.ts:
+   - Fix `isDirectMentionOrSuperChat` so handles ending in punctuation or Unicode characters match cleanly (replace `\b` with `(?=$|\\s|[.,!?:;)\\]])`).
+   - In `speakPrivateWhisperTts`: when backlog flush calls `window.speechSynthesis.cancel()`, defer `window.speechSynthesis.speak(utter)` by 50ms via `setTimeout` guarded by `gen === ttsGeneration` so WebView2 never drops the new utterance.
+2. src/utils/emotes.ts:
+   - Add optional `platform?: string` 3rd parameter to `tokenizeTextWithEmotes` and `renderTextWithEmotes`. Only parse raw Kick `[emote:id:name]` inline tags when `!platform || platform === "kick"`.
+3. src/components/ChatOverlayWindow.tsx & src/components/ChatPanel.tsx:
+   - Pass `m.platform` as the 3rd arg to `renderTextWithEmotes(m.text, m.emotes, m.platform)`.
+   - Merge `get_recent_chat_messages` results with `prev` deduplicated by `id` instead of overwriting live messages.
+4. Hidden-in-tray polling pause:
+   - In `MicPanel.tsx`, `RouterPanel.tsx`, `ChatPanel.tsx`, and `App.tsx`, skip interval ticks when `typeof document !== "undefined" && document.hidden`.
+5. `RouterPanel.tsx` & `VolumeMixerWindow.tsx`:
+   - Increment `mutationSeqRef.current` inside `scheduleDiscordIemPadDb` in `RouterPanel.tsx`.
+   - In `VolumeMixerWindow.tsx`, listen to `"backup-restored"` to clear pending persist timers and reload state.
+6. `MicPanel.tsx`:
+   - In `toggleFavorite`, compute `next` outside `setFavorites`, call `setFavorites(next)`, `persistPrefs(...)`, and update `micInitCache`.
+   - In `handleSvgPointerMove`, guard `if (rect.width <= 0 || rect.height <= 0) return;` and lock gain to `0` for `highPass`, `highPassFilter`, `lowPass`, `lowPassFilter`, `bandPass`.
+- Do NOT delete or weaken any test in `src/utils/__tests__/core.test.ts`.

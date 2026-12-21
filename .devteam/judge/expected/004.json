@@ -1,0 +1,22 @@
+{
+  "checks": [
+    {
+      "name": "All 26 Vitest unit tests pass",
+      "type": "exit_zero",
+      "command": "npm.cmd run test",
+      "timeout": 90
+    },
+    {
+      "name": "ESLint passes with zero errors",
+      "type": "exit_zero",
+      "command": "npm.cmd run lint",
+      "timeout": 90
+    },
+    {
+      "name": "TypeScript and Vite production build pass",
+      "type": "exit_zero",
+      "command": "npm.cmd run build",
+      "timeout": 120
+    }
+  ]
+}

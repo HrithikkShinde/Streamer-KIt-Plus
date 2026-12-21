@@ -1,0 +1,20 @@
+ID: 002
+Title: Stream Audio virtual cable auto-retry, virtual-cable output warning, and tap cleanup
+Deliverable: Updated src-tauri/src/router/mod.rs and src/components/RouterPanel.tsx
+Inputs: src-tauri/src/router/mod.rs, src/components/RouterPanel.tsx
+Allowed write paths: src-tauri/src/router/mod.rs, src/components/RouterPanel.tsx
+Contract: Fix stuck "Stream Cable Idle" bug by auto-retrying stream cable startup, downmix mono cleanly, drain taps on shutdown, and warn user if Windows Default Output is accidentally set to a virtual cable
+Judge: python D:\dev-harness\judge\judge.py 002
+Done means: judge score 100% (Rust tests pass, eslint passes, tsc && vite build passes)
+Depends on: 001
+Read lessons: all
+Constraints:
+1. In src-tauri/src/router/mod.rs (`spawn_stream_cable_player`):
+   - Increase post-48kHz-sync sleep from 150ms to 350ms so Windows WASAPI finishes re-initializing the virtual cable endpoint.
+   - If `!target_name.is_empty()` and opening/playing the stream fails (`active_stream.is_none()`), log the failure via `eprintln!` and schedule an automatic retry after 1500ms (track `next_retry_at: Option<std::time::Instant>` and re-enter the open path when `now >= retry_at` while `active_stream.is_none()` and `!target_name.is_empty()`). Reset `next_retry_at = None` on success or when `target_name.is_empty()`.
+   - In both `spawn_stream_cable_player` and `spawn_preview_player`, when `frame.len() == 1` (mono output), write `(l + r) * 0.5` into `frame[0]` instead of dropping the right channel.
+   - In `spawn_mixer_engine`, right after `while !router.shutdown.load(Ordering::Relaxed)` exits, explicitly call `for (_, tap) in taps.drain() { tap.stop(); }`.
+2. In src/components/RouterPanel.tsx:
+   - Detect when `state.monitor_device_name` looks like a virtual cable (case-insensitive match for `stream audio`, `streamer kit`, `cable input`, `hi-fi cable`, `hifi cable`, or matches `state.stream_output_device` when non-empty).
+   - When detected, render a clear amber warning banner near the top of RouterPanel telling the user in plain English that their Windows Default Playback Device is set to a virtual cable (causing silent headphones) and to switch Windows' speaker output back to their real Headphones/Speakers while keeping Stream Output on the virtual cable.
+- Do NOT touch unrelated files.
