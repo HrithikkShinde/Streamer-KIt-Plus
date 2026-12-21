@@ -14,6 +14,8 @@ import {
   isMessageMentionOrPriority,
   ensureReadableAuthorColor,
   playHeadphoneChime,
+  speakPrivateWhisperTts,
+  stopWhisperTts,
 } from "../chatAudio";
 import { getChatEventVisual } from "../chatEvents";
 import {
@@ -728,6 +730,83 @@ describe("Audit regression guards", () => {
         deviceName: before.stream_output_device,
         customLabel: before.custom_cable_label,
       });
+    }
+  });
+
+  it("matches @mentions for punctuation-ending and Unicode handles without badge-spoofing alerts", () => {
+    expect(
+      isDirectMentionOrSuperChat(makeMsg({ text: "yo @Alex.! nice play" }), "Alex.")
+    ).toBe(true);
+    expect(
+      isDirectMentionOrSuperChat(makeMsg({ text: "hey @Alex." }), "Alex.")
+    ).toBe(true);
+    expect(
+      isDirectMentionOrSuperChat(makeMsg({ text: "こんにちは @配信者 さん" }), "配信者")
+    ).toBe(true);
+    // Permanent loyalty/role badges on normal messages must not spoof alerts
+    const normalBadgeMsg = makeMsg({ text: "regular message", badges: ["bits", "member", "sub"] });
+    expect(isChatAlertEvent(normalBadgeMsg)).toBe(false);
+    expect(isDirectMentionOrSuperChat(normalBadgeMsg, "AlexStream")).toBe(false);
+  });
+
+  it("blocks cross-platform Kick [emote:id:name] tag injection on Twitch and YouTube messages", () => {
+    const twitchSegs = tokenizeTextWithEmotes("hi [emote:37226:KEKW]", undefined, "twitch");
+    expect(twitchSegs.some((s) => s.type === "emote")).toBe(false);
+
+    const ytSegs = tokenizeTextWithEmotes("hi [emote:37226:KEKW]", undefined, "yt-h");
+    expect(ytSegs.some((s) => s.type === "emote")).toBe(false);
+
+    const kickSegs = tokenizeTextWithEmotes("hi [emote:37226:KEKW]", undefined, "kick");
+    expect(kickSegs.filter((s) => s.type === "emote").map((s) => s.value)).toEqual(["KEKW"]);
+  });
+
+  it("defers speechSynthesis.speak after cancel during backlog flush so WebView2 does not drop TTS", () => {
+    vi.useFakeTimers();
+    try {
+      const events: string[] = [];
+      class FakeUtterance {
+        text: string;
+        volume = 1;
+        rate = 1;
+        pitch = 1;
+        voice: SpeechSynthesisVoice | null = null;
+        onend: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        constructor(t: string) {
+          this.text = t;
+        }
+      }
+      const fakeSynth = {
+        speaking: true,
+        pending: false,
+        getVoices: () => [],
+        addEventListener: vi.fn(),
+        cancel: vi.fn(() => {
+          events.push("cancel");
+        }),
+        speak: vi.fn((u: FakeUtterance) => {
+          events.push(`speak:${u.text}`);
+        }),
+      };
+      vi.stubGlobal("SpeechSynthesisUtterance", FakeUtterance);
+      vi.stubGlobal("window", { speechSynthesis: fakeSynth });
+
+      const cfg = makeChatCfg({ tts_enabled: true, tts_mode: "all", tts_read_author: false });
+      stopWhisperTts();
+      events.length = 0;
+
+      speakPrivateWhisperTts(makeMsg({ id: "t1", text: "first" }), cfg);
+      speakPrivateWhisperTts(makeMsg({ id: "t2", text: "second" }), cfg);
+      // Third message triggers backlog cancel (>= 2 active utterances)
+      speakPrivateWhisperTts(makeMsg({ id: "t3", text: "third" }), cfg);
+
+      // Immediately after cancel, third utterance should be deferred (not synchronously spoken on same tick)
+      expect(events).toEqual(["speak:first", "speak:second", "cancel"]);
+
+      vi.advanceTimersByTime(60);
+      expect(events).toEqual(["speak:first", "speak:second", "cancel", "speak:third"]);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

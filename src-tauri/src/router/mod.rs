@@ -1123,9 +1123,11 @@ impl AudioRouter {
                                         if let Ok(mut pq) = prev_q.lock() {
                                             for frame in data.chunks_mut(ch) {
                                                 let (l, r) = next_pair_from(&mut pq);
-                                                frame[0] = l;
                                                 if frame.len() >= 2 {
+                                                    frame[0] = l;
                                                     frame[1] = r;
+                                                } else {
+                                                    frame[0] = (l + r) * 0.5;
                                                 }
                                                 for extra in frame.iter_mut().skip(2) {
                                                     *extra = 0.0;
@@ -1161,8 +1163,10 @@ impl AudioRouter {
                                         if let Ok(mut pq) = prev_q.lock() {
                                             for frame in data.chunks_mut(ch) {
                                                 let (l, r) = next_pair_from(&mut pq);
+                                                let mono = (l + r) * 0.5;
                                                 frame[0] =
-                                                    (l * 32767.0).clamp(-32768.0, 32767.0) as i16;
+                                                    (if frame.len() >= 2 { l } else { mono })
+                                                        .clamp(-32768.0, 32767.0) as i16;
                                                 if frame.len() >= 2 {
                                                     frame[1] =
                                                         (r * 32767.0).clamp(-32768.0, 32767.0)
@@ -1202,7 +1206,9 @@ impl AudioRouter {
                                         if let Ok(mut pq) = prev_q.lock() {
                                             for frame in data.chunks_mut(ch) {
                                                 let (l, r) = next_pair_from(&mut pq);
-                                                frame[0] = (l as f64 * 2_147_483_647.0)
+                                                let mono = (l + r) * 0.5;
+                                                frame[0] = (if frame.len() >= 2 { l } else { mono } as f64
+                                                    * 2_147_483_647.0)
                                                     .clamp(-2_147_483_648.0, 2_147_483_647.0)
                                                     as i32;
                                                 if frame.len() >= 2 {
@@ -1244,7 +1250,9 @@ impl AudioRouter {
                                         if let Ok(mut pq) = prev_q.lock() {
                                             for frame in data.chunks_mut(ch) {
                                                 let (l, r) = next_pair_from(&mut pq);
-                                                frame[0] = ((l * 32767.0) + 32768.0)
+                                                let mono = (l + r) * 0.5;
+                                                frame[0] = ((if frame.len() >= 2 { l } else { mono })
+                                                    * 32767.0 + 32768.0)
                                                     .clamp(0.0, 65535.0)
                                                     as u16;
                                                 if frame.len() >= 2 {
@@ -1287,6 +1295,7 @@ impl AudioRouter {
         std::thread::spawn(move || {
             let mut last_ver = u32::MAX;
             let mut active_stream: Option<cpal::Stream> = None;
+            let mut next_retry_at: Option<std::time::Instant> = None;
 
             while !router.shutdown.load(Ordering::Relaxed) {
                 if router.cable_error_flag.swap(false, Ordering::SeqCst) {
@@ -1297,22 +1306,25 @@ impl AudioRouter {
                 }
 
                 let cur_ver = router.cable_version.load(Ordering::Relaxed);
-                if cur_ver != last_ver {
+                let target_name = router
+                    .config
+                    .lock()
+                    .map(|c| c.stream_output_device.clone())
+                    .unwrap_or_default();
+                let retry_due = active_stream.is_none()
+                    && !target_name.is_empty()
+                    && next_retry_at.map_or(false, |at| std::time::Instant::now() >= at);
+
+                if cur_ver != last_ver || retry_due {
                     last_ver = cur_ver;
                     drop(active_stream.take());
                     router.cable_active.store(false, Ordering::Relaxed);
                     router.cable_callback_ticks.store(0, Ordering::Relaxed);
 
-                    let target_name = router
-                        .config
-                        .lock()
-                        .map(|c| c.stream_output_device.clone())
-                        .unwrap_or_default();
-
                     if !target_name.is_empty() {
                         // Lock Render & Capture endpoints of virtual cable to identical 48 kHz stereo before opening
                         if let Ok(true) = cable::ensure_virtual_cable_matched_48k(&target_name) {
-                            std::thread::sleep(std::time::Duration::from_millis(150));
+                            std::thread::sleep(std::time::Duration::from_millis(350));
                         }
 
                         // Pre-fill 30ms silence cushion so initial WASAPI callbacks never underrun even on 20ms cables
@@ -1375,9 +1387,11 @@ impl AudioRouter {
                                             if let Ok(mut cq) = ring_q.lock() {
                                                 for frame in data.chunks_mut(ch) {
                                                     let (l, r) = next_pair_from(&mut cq);
-                                                    frame[0] = l;
                                                     if frame.len() >= 2 {
+                                                        frame[0] = l;
                                                         frame[1] = r;
+                                                    } else {
+                                                        frame[0] = (l + r) * 0.5;
                                                     }
                                                     for ex in frame.iter_mut().skip(2) {
                                                         *ex = 0.0;
@@ -1405,9 +1419,10 @@ impl AudioRouter {
                                             if let Ok(mut cq) = ring_q.lock() {
                                                 for frame in data.chunks_mut(ch) {
                                                     let (l, r) = next_pair_from(&mut cq);
+                                                    let mono = (l + r) * 0.5;
                                                     frame[0] =
-                                                        (l * 32767.0).clamp(-32768.0, 32767.0)
-                                                            as i16;
+                                                        (if frame.len() >= 2 { l } else { mono })
+                                                            .clamp(-32768.0, 32767.0) as i16;
                                                     if frame.len() >= 2 {
                                                         frame[1] = (r * 32767.0)
                                                             .clamp(-32768.0, 32767.0)
@@ -1439,7 +1454,9 @@ impl AudioRouter {
                                             if let Ok(mut cq) = ring_q.lock() {
                                                 for frame in data.chunks_mut(ch) {
                                                     let (l, r) = next_pair_from(&mut cq);
-                                                    frame[0] = (l as f64 * 2_147_483_647.0)
+                                                    let mono = (l + r) * 0.5;
+                                                    frame[0] = (if frame.len() >= 2 { l } else { mono } as f64
+                                                        * 2_147_483_647.0)
                                                         .clamp(-2_147_483_648.0, 2_147_483_647.0)
                                                         as i32;
                                                     if frame.len() >= 2 {
@@ -1476,7 +1493,9 @@ impl AudioRouter {
                                             if let Ok(mut cq) = ring_q.lock() {
                                                 for frame in data.chunks_mut(ch) {
                                                     let (l, r) = next_pair_from(&mut cq);
-                                                    frame[0] = ((l * 32767.0) + 32768.0)
+                                                    let mono = (l + r) * 0.5;
+                                                    frame[0] = ((if frame.len() >= 2 { l } else { mono })
+                                                        * 32767.0 + 32768.0)
                                                         .clamp(0.0, 65535.0)
                                                         as u16;
                                                     if frame.len() >= 2 {
@@ -1509,6 +1528,17 @@ impl AudioRouter {
                                 }
                             }
                         }
+                    }
+
+                    if active_stream.is_none() && !target_name.is_empty() {
+                        eprintln!(
+                            "Stream cable \"{}\" failed to open; retrying automatically in 1500ms",
+                            target_name
+                        );
+                        next_retry_at =
+                            Some(std::time::Instant::now() + std::time::Duration::from_millis(1500));
+                    } else {
+                        next_retry_at = None;
                     }
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1849,6 +1879,10 @@ impl AudioRouter {
                 } else {
                     next_deadline = now;
                 }
+            }
+
+            for (_, tap) in taps.drain() {
+                tap.stop();
             }
         });
     }

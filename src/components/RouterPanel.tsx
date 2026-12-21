@@ -1001,8 +1001,32 @@ export default function RouterPanel() {
     (o) => o.is_recommended_cable && !o.is_mic_cable && !o.is_headset
   );
 
+  const monitorDeviceLower = state.monitor_device_name.trim().toLowerCase();
+  const streamOutputLower = state.stream_output_device.trim().toLowerCase();
+  const monitorIsVirtualCable =
+    (streamOutputLower.length > 0 && monitorDeviceLower === streamOutputLower) ||
+    monitorDeviceLower.includes("stream audio") ||
+    monitorDeviceLower.includes("streamer kit") ||
+    monitorDeviceLower.includes("cable input") ||
+    monitorDeviceLower.includes("hi-fi cable") ||
+    monitorDeviceLower.includes("hifi cable");
+
   return (
     <div className="max-w-[1120px] mx-auto space-y-4 text-zinc-100 select-none pb-6">
+      {monitorIsVirtualCable && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 space-y-1">
+          <div className="font-bold">
+            Your Windows Default Playback Device is set to a virtual cable
+          </div>
+          <div>
+            Your Windows Default Output is currently &quot;{state.monitor_device_name}&quot;,
+            which is a virtual cable — that is why your headphones are silent. Switch Windows&apos;
+            speaker output back to your real Headphones/Speakers (click the speaker icon in the
+            taskbar → choose your headset), while keeping Stream Output on the virtual cable.
+          </div>
+        </div>
+      )}
+
       {!hasPreinstalledStreamCable && (
         <div className="bg-indigo-500/15 border border-indigo-400/35 rounded-xl px-4 py-3 flex flex-col gap-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-3">

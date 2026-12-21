@@ -203,10 +203,12 @@ function pushTextSegment(segments: RenderedEmoteSegment[], value: string): void 
 
 export function tokenizeTextWithEmotes(
   text: string,
-  messageEmotes?: ChatEmote[]
+  messageEmotes?: ChatEmote[],
+  platform?: string
 ): RenderedEmoteSegment[] {
   const msgMap = buildMessageEmoteLookup(messageEmotes);
-  const hasKickInline = text.includes("[emote:");
+  const kickAllowed = platform === undefined || platform === "kick";
+  const hasKickInline = kickAllowed && text.includes("[emote:");
   if (emoteCache.size === 0 && msgMap.size === 0 && !hasKickInline) {
     return [{ type: "text", value: text }];
   }
