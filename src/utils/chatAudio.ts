@@ -190,7 +190,7 @@ export function isDirectMentionOrSuperChat(msg: ChatMessage, streamerName: strin
   const cleanTag = streamerName.trim().replace(/^@+/, "").toLowerCase();
   const target = cleanTag || "streamer";
   const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const mentionRegex = new RegExp(`(^|\\s)@${escaped}\\b`, "i");
+  const mentionRegex = new RegExp(`(^|\\s)@${escaped}(?=$|\\s|[.,!?:;)\\]])`, "i");
   return mentionRegex.test(msg.text);
 }
 
@@ -283,6 +283,7 @@ export function speakPrivateWhisperTts(msg: ChatMessage, cfg: ChatConfig, forceT
   if (!body && !eventPrefix) return;
 
   // Prevent TTS lag backlog during rapid chat bursts using generation isolation
+  let flushAfterCancel = false;
   if (
     (window.speechSynthesis.speaking || window.speechSynthesis.pending) &&
     activeUtterances.size >= 2
@@ -290,6 +291,7 @@ export function speakPrivateWhisperTts(msg: ChatMessage, cfg: ChatConfig, forceT
     ttsGeneration += 1;
     activeUtterances.clear();
     window.speechSynthesis.cancel();
+    flushAfterCancel = true;
   }
 
   const gen = ttsGeneration;
@@ -323,5 +325,14 @@ export function speakPrivateWhisperTts(msg: ChatMessage, cfg: ChatConfig, forceT
   utter.onend = cleanup;
   utter.onerror = cleanup;
 
-  window.speechSynthesis.speak(utter);
+  // WebView2 drops utterances queued immediately after cancel(); defer one tick.
+  if (flushAfterCancel) {
+    setTimeout(() => {
+      if (gen === ttsGeneration) {
+        window.speechSynthesis.speak(utter);
+      }
+    }, 50);
+  } else {
+    window.speechSynthesis.speak(utter);
+  }
 }

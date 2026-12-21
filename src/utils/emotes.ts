@@ -328,9 +328,10 @@ export function tokenizeTextWithEmotes(
 
 export function renderTextWithEmotes(
   text: string,
-  messageEmotes?: ChatEmote[]
+  messageEmotes?: ChatEmote[],
+  platform?: string
 ): React.ReactNode {
-  const segments = tokenizeTextWithEmotes(text, messageEmotes);
+  const segments = tokenizeTextWithEmotes(text, messageEmotes, platform);
   const hasAnyEmote = segments.some((s) => s.type === "emote");
   if (!hasAnyEmote) return text;
 

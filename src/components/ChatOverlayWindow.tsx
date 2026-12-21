@@ -106,7 +106,21 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
       .then((recent) => {
         if (cancelled) return;
         const now = Date.now();
-        setMessages(recent.slice(-45).map((m) => ({ ...m, receivedAt: now })));
+        setMessages((prev) => {
+          const seen = new Set(prev.map((m) => m.id));
+          const merged: TimedChatMessage[] = [
+            ...prev,
+            ...recent
+              .slice(-45)
+              .filter((m) => {
+                if (seen.has(m.id)) return false;
+                seen.add(m.id);
+                return true;
+              })
+              .map((m) => ({ ...m, receivedAt: now })),
+          ];
+          return merged.slice(-45);
+        });
       })
       .catch(() => {});
 
@@ -299,7 +313,7 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
                   {m.author}:
                 </span>
                 <span className="text-zinc-50 font-medium break-words">
-                  {renderTextWithEmotes(m.text, m.emotes)}
+                  {renderTextWithEmotes(m.text, m.emotes, m.platform)}
                 </span>
               </div>
             );

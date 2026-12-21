@@ -81,6 +81,7 @@ export default function App() {
     let flightInFlight = false;
     const refreshFlight = () => {
       if (cancelled || flightInFlight) return;
+      if (typeof document !== "undefined" && document.hidden) return;
       flightInFlight = true;
       invoke<FlightCheckStatus>("get_flight_check")
         .then((f) => {

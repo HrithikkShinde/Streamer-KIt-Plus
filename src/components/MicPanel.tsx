@@ -417,6 +417,7 @@ export default function MicPanel() {
     let hwInFlight = false;
     const pollHw = () => {
       if (hwInFlight || cancelled) return;
+      if (typeof document !== "undefined" && document.hidden) return;
       hwInFlight = true;
       invoke<HwMicStatus>("get_hw_mic_status")
         .then((st) => {
@@ -509,6 +510,7 @@ export default function MicPanel() {
     });
     const id = setInterval(() => {
       if (metersInFlight || cancelled) return;
+      if (typeof document !== "undefined" && document.hidden) return;
       metersInFlight = true;
       invoke<MicMeterSnapshot>("get_mic_meters")
         .then((snap) => {
@@ -774,15 +776,16 @@ export default function MicPanel() {
   );
 
   const toggleFavorite = (name: string) => {
-    setFavorites((prev) => {
-      const next = prev.includes(name)
-        ? prev.filter((n) => n !== name)
-        : prev.length >= 9
-        ? prev
-        : [...prev, name];
-      persistPrefs(selectedInput, selectedOutput, autoStartMic, next);
-      return next;
-    });
+    const next = favorites.includes(name)
+      ? favorites.filter((n) => n !== name)
+      : favorites.length >= 9
+      ? favorites
+      : [...favorites, name];
+    setFavorites(next);
+    persistPrefs(selectedInput, selectedOutput, autoStartMic, next);
+    if (micInitCache) {
+      micInitCache = { ...micInitCache, favorites: next };
+    }
   };
 
   const W = 1000;
@@ -810,17 +813,24 @@ export default function MicPanel() {
     const curr = settingsRef.current;
     if (draggingIdx === null || !curr || !svgRef.current) return;
     const rect = svgRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     const x = ((e.clientX - rect.left) / rect.width) * W;
     const y = ((e.clientY - rect.top) / rect.height) * H;
     const nextFreq = Math.round(xToFreq(x, W));
     const nextGain = Math.round(yToDb(y, H) * 2) / 2;
     const nextFilters = [...curr.filters];
     const band = nextFilters[draggingIdx];
+    const locked =
+      band.filter_type === "highPass" ||
+      band.filter_type === "highPassFilter" ||
+      band.filter_type === "lowPass" ||
+      band.filter_type === "lowPassFilter" ||
+      band.filter_type === "bandPass";
     nextFilters[draggingIdx] = {
       ...band,
       enabled: true,
       frequency: nextFreq,
-      gain: band.filter_type === "highPass" ? 0 : nextGain,
+      gain: locked ? 0 : nextGain,
     };
     const next: MicDspSettings = { ...curr, filters: nextFilters };
     const now = Date.now();

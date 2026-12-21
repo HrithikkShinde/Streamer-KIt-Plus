@@ -180,7 +180,18 @@ export default function ChatPanel() {
       .catch(() => {});
     invoke<ChatMessage[]>("get_recent_chat_messages")
       .then((recent) => {
-        if (!cancelled) setMessages(recent.slice(-60));
+        if (cancelled) return;
+        setMessages((prev) => {
+          const seen = new Set(prev.map((m) => m.id));
+          const merged = [...prev];
+          for (const m of recent) {
+            if (!seen.has(m.id)) {
+              seen.add(m.id);
+              merged.push(m);
+            }
+          }
+          return merged.slice(-60);
+        });
       })
       .catch(() => {});
     invoke<[string, string]>("get_overlay_urls")
@@ -226,6 +237,7 @@ export default function ChatPanel() {
     let statusInFlight = false;
     const timer = setInterval(() => {
       if (cancelled || statusInFlight) return;
+      if (typeof document !== "undefined" && document.hidden) return;
       statusInFlight = true;
       invoke<ChatStatus>("get_chat_status")
         .then((s) => {
@@ -1237,7 +1249,7 @@ export default function ChatPanel() {
                         {m.author}:
                       </span>
                       <span className="text-zinc-100 break-words">
-                        {renderTextWithEmotes(m.text, m.emotes)}
+                        {renderTextWithEmotes(m.text, m.emotes, m.platform)}
                       </span>
                     </div>
                     <button
