@@ -415,6 +415,12 @@ export default function VolumeMixerWindow({
         })
       : Promise.resolve(() => {});
 
+    const unlistenBackup = listen("backup-restored", () => {
+      if (cancelled) return;
+      flushPendingPersists();
+      loadInstant();
+    });
+
     const onDocVisibility = () => {
       if (embedded) return;
       const visible = document.visibilityState === "visible";
@@ -442,6 +448,7 @@ export default function VolumeMixerWindow({
       window.removeEventListener("keydown", onKeyDown);
       unlistenState.then((f) => f()).catch(() => {});
       unlistenVis.then((f) => f()).catch(() => {});
+      unlistenBackup.then((f) => f()).catch(() => {});
     };
   }, [canRunRuntime, embedded, flushPendingPersists]);
 
