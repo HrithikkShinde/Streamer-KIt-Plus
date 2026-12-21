@@ -485,6 +485,7 @@ export default function RouterPanel() {
 
     const meterTimer = setInterval(() => {
       if (cancelled || meterInFlight) return;
+      if (typeof document !== "undefined" && document.hidden) return;
       meterInFlight = true;
       invoke<RouterMeterSnapshot>("get_router_meters")
         .then((snap) => {
@@ -505,6 +506,7 @@ export default function RouterPanel() {
       ) {
         return;
       }
+      if (typeof document !== "undefined" && document.hidden) return;
       sessionInFlight = true;
       const seqBefore = mutationSeqRef.current;
       // Backend sync thread already refreshes Windows sessions every 500ms and hardware
@@ -792,6 +794,7 @@ export default function RouterPanel() {
   };
 
   const scheduleDiscordIemPadDb = (nextPadDb: number) => {
+    mutationSeqRef.current += 1;
     const current = stateRef.current;
     if (!current) return;
     const enabled = Boolean(current.discord_iem_mode);
