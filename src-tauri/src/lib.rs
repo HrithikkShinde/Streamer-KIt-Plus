@@ -1283,23 +1283,31 @@ fn apply_ghost_hud_win32_flags(
 ) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_NCRENDERING_POLICY,
-        DWMWA_WINDOW_CORNER_PREFERENCE,
+        DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWMWA_BORDER_COLOR,
+        DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_BB_BLURREGION, DWM_BB_ENABLE,
+        DWM_BLURBEHIND,
     };
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowLongPtrW, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
         GWL_STYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_NOACTIVATE,
-        WS_THICKFRAME,
+        WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE,
+        WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
     };
 
+    // Sync tao's internal WindowFlags FIRST so tao never re-adds caption/min/max/close styles later
+    let _ = win.set_decorations(false);
     let _ = win.set_shadow(false);
+    let _ = win.set_minimizable(false);
+    let _ = win.set_maximizable(false);
+    let _ = win.set_closable(false);
     let _ = win.set_resizable(!no_activate);
 
     if let Ok(raw) = win.hwnd() {
         let hwnd = HWND(raw.0 as *mut core::ffi::c_void);
         unsafe {
-            // 1. Kill Windows 11 DWM 1px border, rounded-corner halo, and non-client frame completely!
+            // 1. Kill Windows 11 DWM 1px border & rounded-corner halo while keeping DWM composition ENABLED for per-pixel alpha!
             let border_none: u32 = 0xFFFFFFFE; // DWMWA_COLOR_NONE
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -1307,20 +1315,33 @@ fn apply_ghost_hud_win32_flags(
                 &border_none as *const u32 as *const core::ffi::c_void,
                 core::mem::size_of::<u32>() as u32,
             );
-            let corner_square: i32 = 1; // DWMWCP_DONOTROUND (prevents Win11 DWM corner border outline)
+            let corner_square: i32 = 1; // DWMWCP_DONOTROUND
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE,
                 &corner_square as *const i32 as *const core::ffi::c_void,
                 core::mem::size_of::<i32>() as u32,
             );
-            let ncrp_disabled: i32 = 1; // DWMNCRP_DISABLED
+            let ncrp_enabled: i32 = 2; // DWMNCRP_ENABLED — never disable NCR rendering: that breaks DWM transparency and draws classic Min/Max/Close
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_NCRENDERING_POLICY,
-                &ncrp_disabled as *const i32 as *const core::ffi::c_void,
+                &ncrp_enabled as *const i32 as *const core::ffi::c_void,
                 core::mem::size_of::<i32>() as u32,
             );
+
+            // Re-assert empty-region DWM blur-behind so WebView2 per-pixel transparency stays 100% clear
+            let region = CreateRectRgn(0, 0, -1, -1);
+            let bb = DWM_BLURBEHIND {
+                dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+                fEnable: true.into(),
+                hRgnBlur: region,
+                fTransitionOnMaximized: false.into(),
+            };
+            let _ = DwmEnableBlurBehindWindow(hwnd, &bb);
+            if !region.is_invalid() {
+                let _ = DeleteObject(region);
+            }
 
             // 2. Capture-exclusion (invisible to Meld Studio, OBS Display Capture & Discord)
             let affinity = if hide_from_capture {
@@ -1330,25 +1351,33 @@ fn apply_ghost_hud_win32_flags(
             };
             let _ = SetWindowDisplayAffinity(hwnd, affinity);
 
-            // 3. Strip WS_THICKFRAME / WS_BORDER / WS_CAPTION when Locked so ZERO sizing border exists on screen!
+            // 3. Strip ALL titlebar, system-menu, min/max/close, and frame bits!
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-            let frame_bits =
-                (WS_BORDER.0 | WS_DLGFRAME.0 | WS_CAPTION.0 | WS_THICKFRAME.0) as isize;
+            let chrome_bits = (WS_BORDER.0
+                | WS_DLGFRAME.0
+                | WS_CAPTION.0
+                | WS_SYSMENU.0
+                | WS_MINIMIZEBOX.0
+                | WS_MAXIMIZEBOX.0) as isize;
             let new_win_style = if no_activate {
-                style & !frame_bits
+                style & !(chrome_bits | (WS_THICKFRAME.0 as isize))
             } else {
-                (style & !((WS_CAPTION.0 | WS_BORDER.0 | WS_DLGFRAME.0) as isize))
-                    | (WS_THICKFRAME.0 as isize)
+                (style & !chrome_bits) | (WS_THICKFRAME.0 as isize)
             };
             if new_win_style != style {
                 let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, new_win_style);
             }
 
             let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let ex_edge_bits = (WS_EX_WINDOWEDGE.0
+                | WS_EX_DLGMODALFRAME.0
+                | WS_EX_CLIENTEDGE.0
+                | WS_EX_STATICEDGE.0) as isize;
+            let cleaned_ex = ex_style & !ex_edge_bits;
             let new_ex_style = if no_activate {
-                ex_style | (WS_EX_NOACTIVATE.0 as isize)
+                cleaned_ex | (WS_EX_NOACTIVATE.0 as isize)
             } else {
-                ex_style & !(WS_EX_NOACTIVATE.0 as isize)
+                cleaned_ex & !(WS_EX_NOACTIVATE.0 as isize)
             };
             if new_ex_style != ex_style {
                 let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex_style);
@@ -1422,22 +1451,40 @@ fn apply_overlay_visibility_internal(
         if visible {
             #[cfg(windows)]
             {
-                // Apply WS_EX_NOACTIVATE / capture flags first, then call win.show() so
-                // WebView2 activates its visual surface (put_IsVisible(TRUE)) on first show.
-                apply_ghost_hud_win32_flags(&win, hide_cap, clickthrough);
+                // Pre-set WS_EX_NOACTIVATE before win.show() so waking WebView2 doesn't steal focus,
+                // then run all tao state updates FIRST and apply_ghost_hud_win32_flags LAST so tao
+                // never overwrites our borderless / transparent Win32 style bits!
+                if clickthrough {
+                    if let Ok(raw) = win.hwnd() {
+                        use windows::Win32::Foundation::HWND;
+                        use windows::Win32::UI::WindowsAndMessaging::{
+                            GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE,
+                        };
+                        let hwnd = HWND(raw.0 as *mut core::ffi::c_void);
+                        unsafe {
+                            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                            let _ = SetWindowLongPtrW(
+                                hwnd,
+                                GWL_EXSTYLE,
+                                ex | (WS_EX_NOACTIVATE.0 as isize),
+                            );
+                        }
+                    }
+                }
                 win.show().map_err(|e| e.to_string())?;
+                let _ = win.set_always_on_top(true);
+                let _ = win.set_ignore_cursor_events(clickthrough);
+                apply_ghost_hud_win32_flags(&win, hide_cap, clickthrough);
                 if clickthrough {
                     show_ghost_hud_no_focus_steal(&win);
-                } else {
-                    let _ = win.set_always_on_top(true);
                 }
             }
             #[cfg(not(windows))]
             {
                 win.show().map_err(|e| e.to_string())?;
                 win.set_always_on_top(true).map_err(|e| e.to_string())?;
+                let _ = win.set_ignore_cursor_events(clickthrough);
             }
-            let _ = win.set_ignore_cursor_events(clickthrough);
         } else {
             win.hide().map_err(|e| e.to_string())?;
         }
@@ -1480,12 +1527,12 @@ fn apply_overlay_clickthrough_internal(
         }
         win.set_ignore_cursor_events(clickthrough)
             .map_err(|e| e.to_string())?;
-        #[cfg(windows)]
-        apply_ghost_hud_win32_flags(&win, hide_cap, clickthrough);
         if auto_show {
             win.show().map_err(|e| e.to_string())?;
             let _ = win.set_always_on_top(true);
         }
+        #[cfg(windows)]
+        apply_ghost_hud_win32_flags(&win, hide_cap, clickthrough);
         let _ = win.emit("overlay-lock-changed", clickthrough);
     }
 
@@ -2039,6 +2086,23 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                     let _ = window.app_handle().emit("volume-mixer-visibility", false);
+                }
+                return;
+            }
+            if window.label() == "chat-overlay" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    {
+                        let mut ov = chat_win_evt
+                            .overlay_state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        ov.visible = false;
+                        ov.cursor_hovering = false;
+                        ov.peeking = false;
+                    }
+                    sync_and_emit_overlay_state(&window.app_handle(), &chat_win_evt);
                 }
                 return;
             }
