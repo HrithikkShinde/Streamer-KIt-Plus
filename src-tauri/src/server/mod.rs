@@ -164,25 +164,37 @@ async fn handle_pcm_ws(
     }
 }
 
-async fn stream_audio_html() -> Html<String> {
-    Html(build_audio_worklet_receiver_html(
-        "StreamerKit — Live Stream Mix (Track 1)",
-        "/ws/stream-mix",
-    ))
+async fn stream_audio_html() -> impl IntoResponse {
+    (
+        [(
+            header::X_CONTENT_TYPE_OPTIONS,
+            "nosniff",
+        ), (header::REFERRER_POLICY, "no-referrer")],
+        Html(build_audio_worklet_receiver_html(
+            "StreamerKit — Live Stream Mix (Track 1)",
+            "/ws/stream-mix",
+        )),
+    )
 }
 
-async fn vod_audio_html() -> Html<String> {
-    Html(build_audio_worklet_receiver_html(
-        "StreamerKit — Main VOD-Safe Mix",
-        "/ws/vod-mix",
-    ))
+async fn vod_audio_html() -> impl IntoResponse {
+    (
+        [(header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::REFERRER_POLICY, "no-referrer")],
+        Html(build_audio_worklet_receiver_html(
+            "StreamerKit — Main VOD-Safe Mix",
+            "/ws/vod-mix",
+        )),
+    )
 }
 
-async fn music_audio_html() -> Html<String> {
-    Html(build_audio_worklet_receiver_html(
-        "StreamerKit — Music Only (VOD-Excluded)",
-        "/ws/music-mix",
-    ))
+async fn music_audio_html() -> impl IntoResponse {
+    (
+        [(header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::REFERRER_POLICY, "no-referrer")],
+        Html(build_audio_worklet_receiver_html(
+            "StreamerKit — Music Only (VOD-Excluded)",
+            "/ws/music-mix",
+        )),
+    )
 }
 
 fn build_audio_worklet_receiver_html(title: &str, ws_path: &str) -> String {
@@ -501,8 +513,10 @@ async fn handle_media_ws(mut socket: WebSocket, st: OverlayServerState) {
     }
 }
 
-async fn chat_overlay_html() -> Html<&'static str> {
-    Html(
+async fn chat_overlay_html() -> impl IntoResponse {
+    (
+        [(header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::REFERRER_POLICY, "no-referrer")],
+        Html(
         r#"<!doctype html>
 <html>
 <head>
@@ -731,11 +745,14 @@ async fn chat_overlay_html() -> Html<&'static str> {
 </script>
 </body>
 </html>"#,
+        ),
     )
 }
 
-async fn now_playing_overlay_html() -> Html<&'static str> {
-    Html(
+async fn now_playing_overlay_html() -> impl IntoResponse {
+    (
+        [(header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::REFERRER_POLICY, "no-referrer")],
+        Html(
         r#"<!doctype html>
 <html>
 <head>
@@ -785,7 +802,7 @@ async fn now_playing_overlay_html() -> Html<&'static str> {
 <body>
 <div id="card" class="card">
   <div class="art-wrap">
-    <img id="art" class="art" src="" alt="" />
+    <img id="art" class="art" src="" alt="" referrerpolicy="no-referrer" />
     <svg id="disc" class="fallback-disc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
       <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="2"/>
     </svg>
@@ -908,5 +925,6 @@ async fn now_playing_overlay_html() -> Html<&'static str> {
 </script>
 </body>
 </html>"#,
+        ),
     )
 }

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "secondary-windows",
+  "description": "Least-privilege capabilities for overlay and volume mixer windows",
+  "windows": ["chat-overlay", "volume-mixer"],
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
+}

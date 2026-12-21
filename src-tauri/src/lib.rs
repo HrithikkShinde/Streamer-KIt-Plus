@@ -957,9 +957,13 @@ async fn toggle_streamer_mode(
 
 #[tauri::command]
 async fn send_discord_keybind_after_delay(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     delay_secs: u64,
 ) -> Result<String, String> {
+    if window.label() != "main" {
+        return Err("Only permitted from the main window.".into());
+    }
     let combo = state.app_settings.get().streamer_mode_discord_hotkey;
     let wait = delay_secs.clamp(0, 5);
     if wait > 0 {
@@ -1153,10 +1157,14 @@ async fn update_discord_iem_mode(
 
 #[tauri::command]
 async fn auto_setup_obs_audio(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     obs_port: Option<u16>,
     password: Option<String>,
 ) -> Result<String, String> {
+    if window.label() != "main" {
+        return Err("Only permitted from the main window.".into());
+    }
     let port = obs_port.unwrap_or(4455);
     auto_configure_obs(port, password, state.server_port).await
 }
@@ -1188,11 +1196,15 @@ async fn set_router_stream_cable(
 
 #[tauri::command]
 async fn rename_stream_cable_windows(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     selected_device_name: String,
     new_custom_name: String,
 ) -> Result<String, String> {
+    if window.label() != "main" {
+        return Err("Only permitted from the main window.".into());
+    }
     let sel_for_task = selected_device_name.clone();
     let new_for_task = new_custom_name.clone();
     let res = tokio::task::spawn_blocking(move || {
@@ -1223,10 +1235,14 @@ async fn rename_stream_cable_windows(
 
 #[tauri::command]
 async fn install_bundled_stream_driver(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     custom_name: Option<String>,
 ) -> Result<RouterState, String> {
+    if window.label() != "main" {
+        return Err("Only permitted from the main window.".into());
+    }
     let target_label = custom_name
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -1269,7 +1285,10 @@ fn open_sound_control_panel() {
 }
 
 #[tauri::command]
-fn open_external_link(url: String) {
+fn open_external_link(window: tauri::WebviewWindow, url: String) {
+    if window.label() != "main" {
+        return;
+    }
     open_url_in_browser(&url);
 }
 
@@ -1938,7 +1957,13 @@ fn flush_auto_backup_on_exit(
 }
 
 #[tauri::command]
-fn export_full_backup(state: State<'_, AppState>) -> Result<String, String> {
+fn export_full_backup(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    if window.label() != "main" {
+        return Err("Only permitted from the main window.".into());
+    }
     let bundle = build_backup_bundle(&state);
     serde_json::to_string_pretty(&bundle)
         .map_err(|e| format!("Failed to serialize backup JSON: {e}"))
@@ -2013,9 +2038,13 @@ fn import_full_backup(
 
 #[tauri::command]
 fn save_backup_to_folder(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     folder_path: Option<String>,
 ) -> Result<String, String> {
+    if window.label() != "main" {
+        return Err("Only permitted from the main window.".into());
+    }
     let target_folder = folder_path
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -2137,6 +2166,7 @@ pub fn run() {
                     if cfg.minimize_to_tray && window.is_minimized().unwrap_or(false) {
                         let _ = window.set_skip_taskbar(true);
                         let _ = window.hide();
+                        MAIN_WINDOW_VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
                 _ => {}
@@ -2154,6 +2184,7 @@ pub fn run() {
                 if start_cfg.start_minimized_to_tray && launched_via_autostart {
                     let _ = main_win.set_skip_taskbar(true);
                     let _ = main_win.hide();
+                    MAIN_WINDOW_VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
                 } else if start_cfg.always_hide_from_taskbar {
                     let _ = main_win.set_skip_taskbar(true);
                 }
