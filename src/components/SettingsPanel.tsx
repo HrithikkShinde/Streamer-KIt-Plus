@@ -307,7 +307,7 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
         if (!cancelled) setCheckingUpdates(false);
       });
     const id = setInterval(() => {
-      if (hwInFlight || cancelled) return;
+      if (hwInFlight || cancelled || (typeof document !== "undefined" && document.hidden)) return;
       hwInFlight = true;
       Promise.all([
         invoke<HwMicStatus>("get_hw_mic_status"),

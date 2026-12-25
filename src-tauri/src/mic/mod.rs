@@ -984,6 +984,7 @@ impl MicDspProcessor {
                 x *= self.gate_gain;
             } else {
                 self.last_gate_open = true;
+                self.gate_gain = 1.0;
             }
 
             // --- STAGE 4: Authentic Shure SM7B Dynamic Capsule Voicing + Soft Transformer Warmth ---

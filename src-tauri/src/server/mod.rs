@@ -166,10 +166,11 @@ async fn handle_pcm_ws(
 
 async fn stream_audio_html() -> impl IntoResponse {
     (
-        [(
-            header::X_CONTENT_TYPE_OPTIONS,
-            "nosniff",
-        ), (header::REFERRER_POLICY, "no-referrer")],
+        [
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ],
         Html(build_audio_worklet_receiver_html(
             "StreamerKit — Live Stream Mix (Track 1)",
             "/ws/stream-mix",
@@ -179,7 +180,11 @@ async fn stream_audio_html() -> impl IntoResponse {
 
 async fn vod_audio_html() -> impl IntoResponse {
     (
-        [(header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::REFERRER_POLICY, "no-referrer")],
+        [
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ],
         Html(build_audio_worklet_receiver_html(
             "StreamerKit — Main VOD-Safe Mix",
             "/ws/vod-mix",
@@ -189,7 +194,11 @@ async fn vod_audio_html() -> impl IntoResponse {
 
 async fn music_audio_html() -> impl IntoResponse {
     (
-        [(header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::REFERRER_POLICY, "no-referrer")],
+        [
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ],
         Html(build_audio_worklet_receiver_html(
             "StreamerKit — Music Only (VOD-Excluded)",
             "/ws/music-mix",
@@ -515,7 +524,11 @@ async fn handle_media_ws(mut socket: WebSocket, st: OverlayServerState) {
 
 async fn chat_overlay_html() -> impl IntoResponse {
     (
-        [(header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::REFERRER_POLICY, "no-referrer")],
+        [
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ],
         Html(
         r#"<!doctype html>
 <html>
@@ -751,7 +764,11 @@ async fn chat_overlay_html() -> impl IntoResponse {
 
 async fn now_playing_overlay_html() -> impl IntoResponse {
     (
-        [(header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::REFERRER_POLICY, "no-referrer")],
+        [
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ],
         Html(
         r#"<!doctype html>
 <html>
@@ -853,7 +870,6 @@ async fn now_playing_overlay_html() -> impl IntoResponse {
     if (typeof raw !== 'string') return '';
     const s = raw.trim();
     if (/^data:image\/(png|jpeg|jpg|webp|gif|bmp);base64,[A-Za-z0-9+/=]+$/i.test(s)) return s;
-    if (/^https:\/\/[^\s"'<>]+$/i.test(s)) return s;
     return '';
   }
 

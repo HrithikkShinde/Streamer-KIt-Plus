@@ -45,6 +45,6 @@ Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\drivers\install_stream_driver.ps1"" -CustomDesc ""Stream Audio"" -CustomAdapter ""Streamer Kit"""; Flags: runhidden waituntilterminated; Tasks: installstreamcable; StatusMsg: "Installing & syncing 48 kHz Stream Audio virtual cable..."
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\drivers\install_stream_driver.ps1"" -CustomDesc ""Stream Audio"" -CustomAdapter ""Streamer Kit"""; Flags: runhidden waituntilterminated; Tasks: installstreamcable; StatusMsg: "Installing & syncing 48 kHz Stream Audio virtual cable..."
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent runasoriginaluser

@@ -315,6 +315,20 @@ export default function VolumeMixerWindow({
 
   const canRunRuntime = isInteractiveRuntime();
 
+  const discardPendingPersists = useCallback(() => {
+    const stripTimers = stripPersistTimersRef.current;
+    for (const timer of stripTimers.values()) {
+      clearTimeout(timer);
+    }
+    stripTimers.clear();
+    pendingStripsRef.current.clear();
+    if (masterPersistTimerRef.current !== null) {
+      clearTimeout(masterPersistTimerRef.current);
+      masterPersistTimerRef.current = null;
+    }
+    pendingMasterRef.current = null;
+  }, []);
+
   const flushPendingPersists = useCallback(() => {
     const stripTimers = stripPersistTimersRef.current;
     const pendingStrips = pendingStripsRef.current;
@@ -417,7 +431,7 @@ export default function VolumeMixerWindow({
 
     const unlistenBackup = listen("backup-restored", () => {
       if (cancelled) return;
-      flushPendingPersists();
+      discardPendingPersists();
       loadInstant();
     });
 
@@ -450,7 +464,7 @@ export default function VolumeMixerWindow({
       unlistenVis.then((f) => f()).catch(() => {});
       unlistenBackup.then((f) => f()).catch(() => {});
     };
-  }, [canRunRuntime, embedded, flushPendingPersists]);
+  }, [canRunRuntime, embedded, flushPendingPersists, discardPendingPersists]);
 
   // Poll live meters & instant snapshot ONLY while visible (0% CPU while hidden in tray)
   useEffect(() => {

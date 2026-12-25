@@ -356,7 +356,7 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
                 {m.author}:
               </span>
               <span className="text-zinc-100 break-words">
-                {renderTextWithEmotes(m.text, m.emotes)}
+                {renderTextWithEmotes(m.text, m.emotes, m.platform)}
               </span>
             </div>
           );

@@ -631,6 +631,7 @@ export default function MicPanel() {
   };
 
   const handleApplyPreset = async (presetId: string) => {
+    pushSeqRef.current += 1;
     if (persistSettingsTimerRef.current !== null) {
       clearTimeout(persistSettingsTimerRef.current);
       persistSettingsTimerRef.current = null;
@@ -749,6 +750,12 @@ export default function MicPanel() {
         // mode so they hear their unfiltered mic first and can A/B compare against the AI filter.
         const currentSettings = settingsRef.current ?? settings;
         if (currentSettings && !currentSettings.bypass) {
+          pushSeqRef.current += 1;
+          if (persistSettingsTimerRef.current !== null) {
+            clearTimeout(persistSettingsTimerRef.current);
+            persistSettingsTimerRef.current = null;
+          }
+          pendingSettingsRef.current = null;
           const rawSettings: MicDspSettings = { ...currentSettings, bypass: true };
           settingsRef.current = rawSettings;
           setSettings(rawSettings);
@@ -820,6 +827,7 @@ export default function MicPanel() {
     const nextGain = Math.round(yToDb(y, H) * 2) / 2;
     const nextFilters = [...curr.filters];
     const band = nextFilters[draggingIdx];
+    if (!band) return;
     const locked =
       band.filter_type === "highPass" ||
       band.filter_type === "highPassFilter" ||

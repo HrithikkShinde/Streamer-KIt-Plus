@@ -251,6 +251,9 @@ function sanitizeTextForTts(raw: string, maxChars: number): string {
 let ttsGeneration = 0;
 const activeUtterances = new Set<SpeechSynthesisUtterance>();
 let cachedVoices: SpeechSynthesisVoice[] = [];
+let cancelCooldownUntil = 0;
+const deferredUtterances: { gen: number; utter: SpeechSynthesisUtterance }[] = [];
+let deferredTimer: ReturnType<typeof setTimeout> | null = null;
 
 if (typeof window !== "undefined" && "speechSynthesis" in window) {
   const refreshVoices = () => {
@@ -260,10 +263,20 @@ if (typeof window !== "undefined" && "speechSynthesis" in window) {
   window.speechSynthesis.addEventListener?.("voiceschanged", refreshVoices);
 }
 
+function clearDeferredUtterances() {
+  deferredUtterances.length = 0;
+  if (deferredTimer !== null) {
+    clearTimeout(deferredTimer);
+    deferredTimer = null;
+  }
+}
+
 export function stopWhisperTts() {
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
     ttsGeneration += 1;
     activeUtterances.clear();
+    clearDeferredUtterances();
+    cancelCooldownUntil = 0;
     window.speechSynthesis.cancel();
   }
 }
@@ -283,15 +296,15 @@ export function speakPrivateWhisperTts(msg: ChatMessage, cfg: ChatConfig, forceT
   if (!body && !eventPrefix) return;
 
   // Prevent TTS lag backlog during rapid chat bursts using generation isolation
-  let flushAfterCancel = false;
   if (
     (window.speechSynthesis.speaking || window.speechSynthesis.pending) &&
     activeUtterances.size >= 2
   ) {
     ttsGeneration += 1;
     activeUtterances.clear();
+    clearDeferredUtterances();
+    cancelCooldownUntil = Date.now() + 50;
     window.speechSynthesis.cancel();
-    flushAfterCancel = true;
   }
 
   const gen = ttsGeneration;
@@ -325,13 +338,21 @@ export function speakPrivateWhisperTts(msg: ChatMessage, cfg: ChatConfig, forceT
   utter.onend = cleanup;
   utter.onerror = cleanup;
 
-  // WebView2 drops utterances queued immediately after cancel(); defer one tick.
-  if (flushAfterCancel) {
-    setTimeout(() => {
-      if (gen === ttsGeneration) {
-        window.speechSynthesis.speak(utter);
-      }
-    }, 50);
+  // WebView2 drops utterances queued within 50ms of cancel(); defer in FIFO order.
+  const remainingCooldown = cancelCooldownUntil - Date.now();
+  if (remainingCooldown > 0 || deferredUtterances.length > 0) {
+    deferredUtterances.push({ gen, utter });
+    if (deferredTimer === null) {
+      deferredTimer = setTimeout(() => {
+        deferredTimer = null;
+        const queued = deferredUtterances.splice(0, deferredUtterances.length);
+        for (const item of queued) {
+          if (item.gen === ttsGeneration) {
+            window.speechSynthesis.speak(item.utter);
+          }
+        }
+      }, Math.max(0, remainingCooldown));
+    }
   } else {
     window.speechSynthesis.speak(utter);
   }

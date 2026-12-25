@@ -436,11 +436,15 @@ async fn get_hw_mic_status(state: State<'_, AppState>) -> Result<HwMicStatus, St
 
 #[tauri::command]
 async fn set_hw_mic_volume(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     volume_pct: u32,
     lock_volume: Option<bool>,
 ) -> Result<HwMicStatus, String> {
+    if window.label() != "main" {
+        return Err("Only permitted from the main window.".into());
+    }
     let clamped = volume_pct.clamp(10, 100);
     let mut cfg = state.app_settings.get();
     cfg.hw_mic_target_pct = clamped;
@@ -482,7 +486,11 @@ async fn set_hw_mic_volume(
 }
 
 #[tauri::command]
-fn hide_main_to_tray(app: AppHandle) {
+fn hide_main_to_tray(window: tauri::WebviewWindow, app: AppHandle) {
+    if window.label() != "main" {
+        return;
+    }
+    MAIN_WINDOW_VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_skip_taskbar(true);
         let _ = win.hide();
@@ -914,10 +922,14 @@ async fn get_streamer_mode_status(state: State<'_, AppState>) -> Result<Streamer
 
 #[tauri::command]
 async fn set_streamer_mode(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<StreamerModeStatus, String> {
+    if window.label() != "main" {
+        return Err("Only permitted from the main window.".into());
+    }
     Ok(apply_streamer_mode_internal(
         app,
         state.mic.clone(),
@@ -936,9 +948,13 @@ async fn set_streamer_mode(
 
 #[tauri::command]
 async fn toggle_streamer_mode(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<StreamerModeStatus, String> {
+    if window.label() != "main" {
+        return Err("Only permitted from the main window.".into());
+    }
     Ok(apply_streamer_mode_internal(
         app,
         state.mic.clone(),
@@ -1262,10 +1278,14 @@ async fn install_bundled_stream_driver(
 
 #[tauri::command]
 async fn repair_virtual_cable_audio(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     device_name: Option<String>,
 ) -> Result<String, String> {
+    if window.label() != "main" {
+        return Err("Only permitted from the main window.".into());
+    }
     let target = device_name
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
@@ -1280,7 +1300,10 @@ async fn repair_virtual_cable_audio(
 }
 
 #[tauri::command]
-fn open_sound_control_panel() {
+fn open_sound_control_panel(window: tauri::WebviewWindow) {
+    if window.label() != "main" {
+        return;
+    }
     open_windows_sound_panel();
 }
 

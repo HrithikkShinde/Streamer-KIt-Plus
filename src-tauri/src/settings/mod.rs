@@ -266,6 +266,19 @@ pub fn validate_backup_folder_path(folder_path: &str) -> Result<PathBuf, String>
         return Err("Backup folder path cannot contain '..' traversal segments.".into());
     }
     let dir = Path::new(trimmed);
+    #[cfg(windows)]
+    {
+        let has_local_disk_prefix = matches!(
+            dir.components().next(),
+            Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_))
+        );
+        if !has_local_disk_prefix {
+            return Err(
+                "Network UNC paths are not allowed for auto-backup. Choose a local or synced drive folder (e.g. G:\\My Drive\\StreamerKit)."
+                    .into(),
+            );
+        }
+    }
     if !dir.is_absolute()
         || dir
             .components()
@@ -895,6 +908,7 @@ mod tests {
         assert!(validate_backup_folder_path("/tmp/streamerkit\0bad").is_err());
         #[cfg(windows)]
         {
+            assert!(validate_backup_folder_path(r"\/attacker\share").is_err());
             assert!(validate_backup_folder_path(r"C:\Users\Streamer\..\Windows").is_err());
             assert!(validate_backup_folder_path(r"C:\Users\Streamer\StreamerKit").is_ok());
             assert!(validate_backup_folder_path(r"G:\My Drive\StreamerKit").is_ok());

@@ -1164,9 +1164,8 @@ impl AudioRouter {
                                             for frame in data.chunks_mut(ch) {
                                                 let (l, r) = next_pair_from(&mut pq);
                                                 let mono = (l + r) * 0.5;
-                                                frame[0] =
-                                                    (if frame.len() >= 2 { l } else { mono })
-                                                        .clamp(-32768.0, 32767.0) as i16;
+                                                frame[0] = ((if frame.len() >= 2 { l } else { mono }) * 32767.0)
+                                                    .clamp(-32768.0, 32767.0) as i16;
                                                 if frame.len() >= 2 {
                                                     frame[1] =
                                                         (r * 32767.0).clamp(-32768.0, 32767.0)
@@ -1420,9 +1419,8 @@ impl AudioRouter {
                                                 for frame in data.chunks_mut(ch) {
                                                     let (l, r) = next_pair_from(&mut cq);
                                                     let mono = (l + r) * 0.5;
-                                                    frame[0] =
-                                                        (if frame.len() >= 2 { l } else { mono })
-                                                            .clamp(-32768.0, 32767.0) as i16;
+                                                    frame[0] = ((if frame.len() >= 2 { l } else { mono }) * 32767.0)
+                                                        .clamp(-32768.0, 32767.0) as i16;
                                                     if frame.len() >= 2 {
                                                         frame[1] = (r * 32767.0)
                                                             .clamp(-32768.0, 32767.0)
