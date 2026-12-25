@@ -27,6 +27,48 @@ pub fn is_virtual_cable_device_name(name: &str) -> bool {
         || low.contains("virtual")
 }
 
+/// Returns `true` ONLY for Stream Audio / Hi-Fi Cable endpoints that should never hijack
+/// Windows Default Recording (Input). Returns `false` for physical microphones AND for
+/// `CABLE Output (VB-Audio Virtual Cable)` (which users may intentionally set as their default mic).
+pub fn is_stream_cable_capture_hijack(device_name: &str) -> bool {
+    let low = device_name.trim().to_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    low.contains("stream audio")
+        || low.contains("streamer kit")
+        || low.contains("hi-fi cable")
+        || low.contains("hifi cable")
+        || low.contains("vb-audio hi-fi")
+}
+
+/// Pure priority selector for restoring Default Capture when hijacked by Stream Audio.
+/// Priority:
+/// 1. Exact case-insensitive match for `preferred_mic_name` (if non-empty and not a stream cable).
+/// 2. First active physical microphone (neither stream cable nor virtual cable).
+/// 3. First active non-stream-cable endpoint (e.g. `CABLE Output (VB-Audio Virtual Cable)`).
+fn pick_restore_capture_target_index(preferred_mic_name: Option<&str>, names: &[String]) -> Option<usize> {
+    if let Some(pref) = preferred_mic_name.map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_stream_cable_capture_hijack(pref) {
+            if let Some(idx) = names
+                .iter()
+                .position(|n| n.trim().eq_ignore_ascii_case(pref) && !is_stream_cable_capture_hijack(n))
+            {
+                return Some(idx);
+            }
+        }
+    }
+    if let Some(idx) = names
+        .iter()
+        .position(|n| !n.trim().is_empty() && !is_stream_cable_capture_hijack(n) && !is_virtual_cable_device_name(n))
+    {
+        return Some(idx);
+    }
+    names
+        .iter()
+        .position(|n| !n.trim().is_empty() && !is_stream_cable_capture_hijack(n))
+}
+
 pub fn sanitize_cable_label(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 64 {
@@ -51,7 +93,8 @@ mod win_policy {
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{
-        eCapture, eRender, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+        eCapture, eConsole, eRender, EDataFlow, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+        DEVICE_STATE_ACTIVE,
     };
     use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
     use windows::Win32::System::Com::{
@@ -171,7 +214,11 @@ mod win_policy {
             *const PROPERTYKEY,
             *const c_void,
         ) -> HRESULT,
-        pub set_default_endpoint: usize,
+        pub set_default_endpoint: unsafe extern "system" fn(
+            *mut c_void,
+            *const u16,
+            u32,
+        ) -> HRESULT,
         pub set_endpoint_visibility: usize,
     }
 
@@ -306,6 +353,71 @@ mod win_policy {
         }
 
         Ok((enumerator, PolicyConfigHandle { raw: raw_pc }))
+    }
+
+    unsafe fn read_device_friendly_name(dev: &IMMDevice) -> String {
+        dev.OpenPropertyStore(STGM_READ)
+            .ok()
+            .and_then(|st| st.GetValue(&PKEY_Device_FriendlyName).ok())
+            .and_then(|prop| {
+                let pw = PropVariantToStringAlloc(&prop).ok()?;
+                let s = pw.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(pw.0 as *const _));
+                Some(s)
+            })
+            .unwrap_or_default()
+    }
+
+    unsafe fn get_default_endpoint_wide_id(
+        enumerator: &IMMDeviceEnumerator,
+        flow: EDataFlow,
+    ) -> Option<Vec<u16>> {
+        let dev = enumerator.GetDefaultAudioEndpoint(flow, eConsole).ok()?;
+        let id_pwstr = dev.GetId().ok()?;
+        let id_str = id_pwstr.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(id_pwstr.0 as *const _));
+        if id_str.is_empty() {
+            return None;
+        }
+        Some(id_str.encode_utf16().chain(std::iter::once(0)).collect())
+    }
+
+    unsafe fn get_default_endpoint_name(
+        enumerator: &IMMDeviceEnumerator,
+        flow: EDataFlow,
+    ) -> Option<String> {
+        let dev = enumerator.GetDefaultAudioEndpoint(flow, eConsole).ok()?;
+        let name = read_device_friendly_name(&dev);
+        if name.is_empty() {
+            None
+        } else {
+            Some(name)
+        }
+    }
+
+    unsafe fn restore_default_endpoint(
+        pc: *mut RawPolicyConfig,
+        raw_pc: *mut c_void,
+        wide_id: &[u16],
+    ) {
+        if wide_id.is_empty() {
+            return;
+        }
+        for role in 0u32..=2u32 {
+            let _ = ((*(*pc).vtbl).set_default_endpoint)(raw_pc, wide_id.as_ptr(), role);
+        }
+    }
+
+    unsafe fn snapshot_safe_defaults(
+        enumerator: &IMMDeviceEnumerator,
+    ) -> (Option<Vec<u16>>, Option<Vec<u16>>) {
+        let orig_render = get_default_endpoint_name(enumerator, eRender)
+            .filter(|n| !super::is_stream_cable_capture_hijack(n))
+            .and_then(|_| get_default_endpoint_wide_id(enumerator, eRender));
+        let orig_capture = get_default_endpoint_name(enumerator, eCapture)
+            .filter(|n| !super::is_stream_cable_capture_hijack(n))
+            .and_then(|_| get_default_endpoint_wide_id(enumerator, eCapture));
+        (orig_render, orig_capture)
     }
 
     pub unsafe fn collect_matching_endpoints(
@@ -469,6 +581,8 @@ mod win_policy {
             let raw_pc = pc_handle.raw;
             let pc = pc_handle.as_pc();
 
+            let (orig_render, orig_capture) = snapshot_safe_defaults(&enumerator);
+
             let endpoints = collect_matching_endpoints(&enumerator, selected_name);
             if endpoints.is_empty() {
                 return Err(format!(
@@ -491,6 +605,12 @@ mod win_policy {
             if already_matched_48k && !force {
                 for (dev, wide_id, _) in &endpoints {
                     disable_sysfx_and_exclusive(pc, raw_pc, dev, wide_id);
+                }
+                if let Some(ref wid) = orig_render {
+                    restore_default_endpoint(pc, raw_pc, wid);
+                }
+                if let Some(ref wid) = orig_capture {
+                    restore_default_endpoint(pc, raw_pc, wid);
                 }
                 return Ok((
                     false,
@@ -576,6 +696,12 @@ mod win_policy {
             for (dev, wide_id, _) in &endpoints {
                 disable_sysfx_and_exclusive(pc, raw_pc, dev, wide_id);
             }
+            if let Some(ref wid) = orig_render {
+                restore_default_endpoint(pc, raw_pc, wid);
+            }
+            if let Some(ref wid) = orig_capture {
+                restore_default_endpoint(pc, raw_pc, wid);
+            }
 
             if let Some(fmt_lbl) = applied_label {
                 Ok((
@@ -606,6 +732,8 @@ mod win_policy {
             let (enumerator, pc_handle) = create_policy_config()?;
             let raw_pc = pc_handle.raw;
             let pc = pc_handle.as_pc();
+
+            let (orig_render, orig_capture) = snapshot_safe_defaults(&enumerator);
 
             let endpoints = collect_matching_endpoints(&enumerator, selected_playback_name);
             let mut renamed_count = 0usize;
@@ -657,6 +785,13 @@ mod win_policy {
                 }
             }
 
+            if let Some(ref wid) = orig_render {
+                restore_default_endpoint(pc, raw_pc, wid);
+            }
+            if let Some(ref wid) = orig_capture {
+                restore_default_endpoint(pc, raw_pc, wid);
+            }
+
             drop(pc_handle);
             drop(endpoints);
             drop(enumerator);
@@ -675,6 +810,44 @@ mod win_policy {
                         .into(),
                 )
             }
+        }
+    }
+
+    pub fn restore_default_capture_if_hijacked_win(preferred_mic_name: Option<&str>) -> Option<String> {
+        unsafe {
+            let _com = ComGuard::init();
+            let (enumerator, pc_handle) = create_policy_config().ok()?;
+            let current_name = get_default_endpoint_name(&enumerator, eCapture)?;
+            if !super::is_stream_cable_capture_hijack(&current_name) {
+                return None;
+            }
+
+            let col = enumerator
+                .EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)
+                .ok()?;
+            let count = col.GetCount().unwrap_or(0);
+            let mut candidates: Vec<(Vec<u16>, String)> = Vec::new();
+            for i in 0..count {
+                let Ok(dev) = col.Item(i) else { continue };
+                let friendly = read_device_friendly_name(&dev);
+                if friendly.is_empty() {
+                    continue;
+                }
+                let Ok(id_pwstr) = dev.GetId() else { continue };
+                let id_str = id_pwstr.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(id_pwstr.0 as *const _));
+                if id_str.is_empty() {
+                    continue;
+                }
+                let wide_id: Vec<u16> = id_str.encode_utf16().chain(std::iter::once(0)).collect();
+                candidates.push((wide_id, friendly));
+            }
+
+            let names: Vec<String> = candidates.iter().map(|(_, n)| n.clone()).collect();
+            let target_idx = super::pick_restore_capture_target_index(preferred_mic_name, &names)?;
+            let (ref target_wide_id, ref target_name) = candidates[target_idx];
+            restore_default_endpoint(pc_handle.as_pc(), pc_handle.raw, target_wide_id);
+            Some(target_name.clone())
         }
     }
 }
@@ -724,6 +897,20 @@ pub fn rename_virtual_cable_endpoints(
     {
         let _ = (selected_playback_name, new_custom_name);
         Err("Only supported on Windows".into())
+    }
+}
+
+/// Restores Windows Default Input (Capture) if it was hijacked by Stream Audio (Hi-Fi Cable).
+/// Never touches Default Input when it is already a real mic or `CABLE Output (VB-Audio Virtual Cable)`.
+pub fn restore_default_capture_if_hijacked(preferred_mic_name: Option<&str>) -> Option<String> {
+    #[cfg(windows)]
+    {
+        win_policy::restore_default_capture_if_hijacked_win(preferred_mic_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = preferred_mic_name;
+        None
     }
 }
 
@@ -847,5 +1034,64 @@ pub fn run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, Strin
     {
         let _ = safe_desc;
         Err("Only supported on Windows".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_cable_capture_hijack_detector_matches_only_stream_cable() {
+        assert!(is_stream_cable_capture_hijack("Stream Audio (VB-Audio Hi-Fi Cable)"));
+        assert!(is_stream_cable_capture_hijack("Stream Audio (Streamer Kit)"));
+        assert!(is_stream_cable_capture_hijack("Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)"));
+        assert!(is_stream_cable_capture_hijack("  hifi cable output  "));
+        assert!(is_stream_cable_capture_hijack("Output (VB-Audio Hi-Fi)"));
+
+        assert!(!is_stream_cable_capture_hijack("Microphone (3- USB PnP Audio Device)"));
+        assert!(!is_stream_cable_capture_hijack("Microphone (NVIDIA Broadcast)"));
+        assert!(!is_stream_cable_capture_hijack("CABLE Output (VB-Audio Virtual Cable)"));
+        assert!(!is_stream_cable_capture_hijack(""));
+        assert!(!is_stream_cable_capture_hijack("   "));
+    }
+
+    #[test]
+    fn restore_capture_target_priority_never_picks_stream_cable() {
+        let devices = vec![
+            "Stream Audio (VB-Audio Hi-Fi Cable)".to_string(),
+            "CABLE Output (VB-Audio Virtual Cable)".to_string(),
+            "Microphone (3- USB PnP Audio Device)".to_string(),
+        ];
+
+        // 1. Exact preferred mic match wins (even if virtual CABLE Output)
+        assert_eq!(
+            pick_restore_capture_target_index(Some("CABLE Output (VB-Audio Virtual Cable)"), &devices),
+            Some(1)
+        );
+
+        // 2. If preferred mic is a stream cable, ignore it and pick physical mic
+        assert_eq!(
+            pick_restore_capture_target_index(Some("Stream Audio (VB-Audio Hi-Fi Cable)"), &devices),
+            Some(2)
+        );
+
+        // 3. When preferred mic is empty/None, prefer physical mic over CABLE Output
+        assert_eq!(pick_restore_capture_target_index(None, &devices), Some(2));
+        assert_eq!(pick_restore_capture_target_index(Some(""), &devices), Some(2));
+
+        // 4. When no physical mic exists, fall back to CABLE Output
+        let virtual_only = vec![
+            "Stream Audio (VB-Audio Hi-Fi Cable)".to_string(),
+            "CABLE Output (VB-Audio Virtual Cable)".to_string(),
+        ];
+        assert_eq!(pick_restore_capture_target_index(None, &virtual_only), Some(1));
+
+        // 5. Never restore to another stream cable endpoint
+        let stream_only = vec![
+            "Stream Audio (VB-Audio Hi-Fi Cable)".to_string(),
+            "Stream Audio (Streamer Kit)".to_string(),
+        ];
+        assert_eq!(pick_restore_capture_target_index(None, &stream_only), None);
     }
 }

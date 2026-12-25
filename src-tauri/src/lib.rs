@@ -2492,6 +2492,30 @@ pub fn run() {
                 });
             }
 
+            // 0a. Deferred startup guard: restore Windows Default Input if Stream Audio (Hi-Fi Cable)
+            // hijacked it at boot before Streamer Kit started.
+            {
+                let mic_guard = mic_setup.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let sel_in = mic_guard.get_profile().selected_input;
+                        let pref = if sel_in.is_empty() {
+                            None
+                        } else {
+                            Some(sel_in.as_str())
+                        };
+                        if let Some(restored) =
+                            router::cable::restore_default_capture_if_hijacked(pref)
+                        {
+                            eprintln!(
+                                "[StreamerKit] Restored Windows Default Input from Stream Audio hijack -> '{restored}'"
+                            );
+                        }
+                    })
+                    .await;
+                });
+            }
+
             // 0. Deferred AI Mic auto-start (off the main thread, strictly after AudioRouter exists)
             if let Some((auto_in, auto_out)) = mic_setup.auto_start_devices() {
                 let mic_auto = mic_setup.clone();
@@ -2832,14 +2856,21 @@ pub fn run() {
                             let m_wake = mic_rec.clone();
                             let c_wake = cfg_rec.clone();
                             let _ = tokio::task::spawn_blocking(move || {
+                                let sel_in = m_wake.get_profile().selected_input;
+                                let pref = if sel_in.is_empty() {
+                                    None
+                                } else {
+                                    Some(sel_in.as_str())
+                                };
+                                if let Some(restored) =
+                                    router::cable::restore_default_capture_if_hijacked(pref)
+                                {
+                                    eprintln!(
+                                        "[StreamerKit] Restored Windows Default Input after wake -> '{restored}'"
+                                    );
+                                }
                                 let app_c = c_wake.get();
                                 if app_c.lock_hw_mic_volume {
-                                    let sel_in = m_wake.get_profile().selected_input;
-                                    let pref = if sel_in.is_empty() {
-                                        None
-                                    } else {
-                                        Some(sel_in.as_str())
-                                    };
                                     let _ = get_or_set_physical_mic_volume(
                                         pref,
                                         Some(app_c.hw_mic_target_pct),
