@@ -344,6 +344,34 @@ fn is_virtual_capture_name(name: &str) -> bool {
         || low.contains("hifi")
 }
 
+/// Parses the FIRST volume percentage out of `pactl get-source-volume` stdout,
+/// e.g. `Volume: front-left: 52428 /  80% / -5.81 dB,   front-right: 52428 /  80% / -5.81 dB`.
+/// Returns `None` when no percentage token exists (garbage, `Mute: yes` only, empty).
+/// Clamped to `0..=150`. Pure — no cfg gating, no `unwrap()`, no shell.
+pub fn parse_pactl_volume_pct(stdout: &str) -> Option<u32> {
+    let mut digits: Option<u64> = None;
+    for c in stdout.chars() {
+        if c.is_ascii_digit() {
+            let d = u64::from(c as u32 - u32::from('0'));
+            digits = Some(digits.unwrap_or(0).saturating_mul(10).saturating_add(d));
+        } else if c == '%' {
+            return Some(digits?.clamp(0, 150) as u32);
+        } else {
+            digits = None;
+        }
+    }
+    None
+}
+
+/// True when a `pactl list short sources` node name is a sink monitor (`*.monitor`)
+/// or a virtual cable source (Windows virtual cables AND our own Linux Streamer Kit
+/// virtual nodes — the underscored node names never match `is_virtual_capture_name`'s
+/// spaced phrases). Physical hardware mics never match. Pure — no subprocess.
+#[cfg(target_os = "linux")]
+fn is_pulse_virtual_source(name: &str) -> bool {
+    name.ends_with(".monitor") || is_virtual_capture_name(name) || name.contains("streamer_kit")
+}
+
 /// Reads or sets the Windows System Hardware Capture Volume (`IAudioEndpointVolume`) for the
 /// physical PnP microphone (never touching virtual cables like `CABLE Output`).
 /// Set `allow_unmute = false` in background watchdogs so a physically muted USB mic is never
@@ -485,7 +513,86 @@ pub fn get_or_set_physical_mic_volume(
     }
 }
 
-#[cfg(not(windows))]
+/// Reads or sets the physical hardware microphone volume on Linux via `pactl`
+/// (PipeWire/PulseAudio). Never touches sink monitors (`*.monitor`) or virtual
+/// cable sources (including our own `streamer_kit_*` nodes). Never invokes
+/// `sh -c`; discrete args only with `LC_ALL=C`; zero `unwrap()` on subprocess
+/// output or untrusted device names.
+#[cfg(target_os = "linux")]
+pub fn get_or_set_physical_mic_volume(
+    preferred_input: Option<&str>,
+    set_pct: Option<u32>,
+    _allow_unmute: bool,
+) -> Option<(String, u32, bool)> {
+    use std::process::Command;
+
+    fn pactl(args: &[&str]) -> Option<std::process::Output> {
+        Command::new("pactl")
+            .args(args)
+            .env("LC_ALL", "C")
+            .output()
+            .ok()
+    }
+
+    let sources = pactl(&["list", "short", "sources"])?;
+    if !sources.status.success() {
+        return None;
+    }
+    // Physical hardware mics only: drop monitors and every virtual/cable source.
+    let physical: Vec<String> =
+        crate::router::cable::parse_pactl_short_names(&String::from_utf8_lossy(
+            &sources.stdout,
+        ))
+        .into_iter()
+        .filter(|n| !is_pulse_virtual_source(n))
+        .collect();
+    if physical.is_empty() {
+        return None;
+    }
+
+    let default_source = pactl(&["get-default-source"])
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty() && !is_pulse_virtual_source(s));
+
+    let pref_clean = preferred_input
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !is_virtual_capture_name(s));
+
+    // Priority 1: exact match with the user-selected physical mic.
+    // Priority 2: the default source when it is a physical (non-monitor, non-virtual) mic.
+    // Priority 3: first physical mic (`physical` is already filtered, so index 0 qualifies).
+    let chosen_idx = pref_clean
+        .and_then(|pref| {
+            physical
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(pref))
+        })
+        .or_else(|| {
+            default_source
+                .as_deref()
+                .and_then(|d| physical.iter().position(|n| n.eq_ignore_ascii_case(d)))
+        })
+        .unwrap_or(0);
+
+    let source = physical[chosen_idx].clone();
+    let is_default = match default_source.as_deref() {
+        Some(d) => d.eq_ignore_ascii_case(&source),
+        None => false,
+    };
+
+    if let Some(pct) = set_pct {
+        let clamped = pct.clamp(0, 100);
+        let _ = pactl(&["set-source-volume", &source, &format!("{clamped}%")]);
+    }
+
+    let read_back = pactl(&["get-source-volume", &source])?;
+    let current_pct = parse_pactl_volume_pct(&String::from_utf8_lossy(&read_back.stdout))
+        .or_else(|| set_pct.map(|p| p.clamp(0, 100)));
+    current_pct.map(|pct| (source, pct, is_default))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn get_or_set_physical_mic_volume(
     _preferred_input: Option<&str>,
     _set_pct: Option<u32>,
@@ -1108,6 +1215,40 @@ mod tests {
             format_startup_command(r"C:\Program Files\Streamer Kit\StreamerKit.exe"),
             r#""C:\Program Files\Streamer Kit\StreamerKit.exe" --autostart"#
         );
+    }
+
+    #[test]
+    fn parse_pactl_volume_pct_parses_clamps_and_rejects_garbage() {
+        // Stereo `pactl get-source-volume`: first percentage wins.
+        assert_eq!(
+            parse_pactl_volume_pct(
+                "Volume: front-left: 52428 /  80% / -5.81 dB,   front-right: 52428 /  80% / -5.81 dB"
+            ),
+            Some(80)
+        );
+        // Mono output.
+        assert_eq!(
+            parse_pactl_volume_pct("Volume: front-left: 39321 /  60% / -11.06 dB"),
+            Some(60)
+        );
+        // Clamped to 0..=150 (PulseAudio allows >100% boosts).
+        assert_eq!(
+            parse_pactl_volume_pct("Volume: front-left: 98304 / 150% /  3.52 dB"),
+            Some(150)
+        );
+        assert_eq!(
+            parse_pactl_volume_pct("Volume: front-left: 131072 / 200% /  6.02 dB"),
+            Some(150)
+        );
+        assert_eq!(
+            parse_pactl_volume_pct("Volume: front-left: 0 /   0% / -inf dB"),
+            Some(0)
+        );
+        // Garbage / no percentage token -> None (never panics, never unwraps).
+        assert_eq!(parse_pactl_volume_pct(""), None);
+        assert_eq!(parse_pactl_volume_pct("Mute: yes"), None);
+        assert_eq!(parse_pactl_volume_pct("52428 / -5.81 dB"), None);
+        assert_eq!(parse_pactl_volume_pct("not-json; rm -rf /\n`id`"), None);
     }
 
     #[test]

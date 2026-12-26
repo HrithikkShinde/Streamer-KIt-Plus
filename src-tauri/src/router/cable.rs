@@ -86,6 +86,67 @@ pub fn sanitize_cable_label(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// Sanitize an arbitrary user/device string into a safe PulseAudio/PipeWire
+/// node name fragment. Keeps ASCII alphanumerics and `_`; converts spaces and
+/// hyphens to `_`; strips everything else (shell metacharacters can never
+/// survive); collapses repeated `_`; trims leading/trailing `_`. Falls back to
+/// `"streamer_kit_virtual"` when nothing usable remains. Pure — no cfg gating,
+/// no `unwrap()`, no shell involvement.
+pub fn sanitize_pulse_node_name(raw: &str) -> String {
+    let mut mapped = String::new();
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            mapped.push(c);
+        } else if c == ' ' || c == '-' {
+            mapped.push('_');
+        }
+        // every other character is dropped entirely
+    }
+
+    // collapse runs of underscores and trim edges
+    let mut collapsed = String::new();
+    let mut prev_us = false;
+    for c in mapped.chars() {
+        if c == '_' {
+            if !prev_us {
+                collapsed.push('_');
+            }
+            prev_us = true;
+        } else {
+            collapsed.push(c);
+            prev_us = false;
+        }
+    }
+    let trimmed = collapsed.trim_matches('_');
+    if trimmed.is_empty() {
+        "streamer_kit_virtual".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Parse `pactl list short sinks` / `pactl list short sources` stdout into the
+/// node name column (first TAB-separated field per line). Blank lines and
+/// malformed lines (no node name) are skipped silently. Pure — no cfg gating.
+pub fn parse_pactl_short_names(stdout: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut fields = trimmed.split('\t');
+        let _index = fields.next();
+        if let Some(name) = fields.next() {
+            let name = name.trim();
+            if !name.is_empty() {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
+}
+
 #[cfg(windows)]
 mod win_policy {
     use core::ffi::c_void;
@@ -862,7 +923,12 @@ pub fn ensure_virtual_cable_matched_48k(selected_device_name: &str) -> Result<bo
     {
         win_policy::sync_cable_endpoints_48k(selected_device_name, false).map(|(changed, _)| changed)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = selected_device_name;
+        Ok(false)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = selected_device_name;
         Ok(false)
@@ -876,7 +942,12 @@ pub fn repair_virtual_cable_sync(selected_device_name: &str) -> Result<String, S
     {
         win_policy::sync_cable_endpoints_48k(selected_device_name, true).map(|(_, msg)| msg)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = selected_device_name;
+        Ok("Linux PipeWire/PulseAudio virtual devices run at 48 kHz automatically.".into())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = selected_device_name;
         Err("Only supported on Windows".into())
@@ -935,8 +1006,133 @@ pub fn open_windows_sound_panel() {
         .spawn();
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn open_windows_sound_panel() {
+    // Best-effort: try common Linux volume mixers in priority order, non-blocking.
+    // Discrete args only — never `sh -c`, nothing to inject.
+    let attempts: [(&str, &[&str]); 3] = [
+        ("pavucontrol", &[]),
+        ("kcmshell6", &["kcm_pulseaudio"]),
+        ("gnome-control-center", &["sound"]),
+    ];
+    for (program, extra_args) in attempts {
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(extra_args);
+        if cmd.spawn().is_ok() {
+            return;
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn open_windows_sound_panel() {}
+
+/// Linux PipeWire/PulseAudio virtual audio device provisioning via `pactl`.
+///
+/// Creates (idempotently):
+/// - sink `streamer_kit_mic_sink` (null-sink, 48 kHz stereo) + source
+///   `streamer_kit_mic` (remap-source of the sink monitor, 48 kHz mono) — the
+///   virtual mic OBS/Discord/Meld select,
+/// - sink `streamer_kit_stream_mix` (null-sink, 48 kHz stereo) — stream bus.
+///
+/// Never invokes `sh -c`; every `pactl` call passes discrete args with
+/// `LC_ALL=C`. Zero `unwrap()` on subprocess output or untrusted names.
+#[cfg(target_os = "linux")]
+pub fn run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, String> {
+    use std::process::Command;
+
+    const PACTL_MISSING: &str =
+        "PipeWire or PulseAudio (pactl) is required to create Linux virtual audio devices.";
+
+    /// Runs `pactl` with discrete args + `LC_ALL=C` (never `sh -c`, nothing to
+    /// inject). A missing binary or unreachable audio server both map to the
+    /// clean `PACTL_MISSING` error; zero `unwrap()` anywhere.
+    fn pactl(args: &[&str]) -> Result<std::process::Output, String> {
+        Command::new("pactl")
+            .args(args)
+            .env("LC_ALL", "C")
+            .output()
+            .map_err(|_| PACTL_MISSING.to_string())
+    }
+
+    let label = sanitize_cable_label(custom_desc)
+        .unwrap_or_else(|_| "Streamer Kit Mic".to_string());
+    let _node = sanitize_pulse_node_name(&label);
+
+    // Verify pactl exists AND the audio server is reachable before mutating.
+    let probe = pactl(&["list", "short", "sinks"])?;
+    if !probe.status.success() {
+        return Err(PACTL_MISSING.into());
+    }
+    let existing_sinks = parse_pactl_short_names(&String::from_utf8_lossy(&probe.stdout));
+
+    let mut created: Vec<&str> = Vec::new();
+
+    if !existing_sinks.iter().any(|n| n == "streamer_kit_mic_sink") {
+        let out = pactl(&[
+            "load-module",
+            "module-null-sink",
+            "sink_name=streamer_kit_mic_sink",
+            "rate=48000",
+            "channels=2",
+            r#"sink_properties=device.description="Streamer_Kit_Mic_Sink""#,
+        ])?;
+        if !out.status.success() {
+            return Err(PACTL_MISSING.into());
+        }
+        created.push("Streamer Kit Mic (virtual mic)");
+    }
+
+    let existing_sources = {
+        let out = pactl(&["list", "short", "sources"])?;
+        if !out.status.success() {
+            return Err(PACTL_MISSING.into());
+        }
+        parse_pactl_short_names(&String::from_utf8_lossy(&out.stdout))
+    };
+
+    if !existing_sources.iter().any(|n| n == "streamer_kit_mic") {
+        let out = pactl(&[
+            "load-module",
+            "module-remap-source",
+            "master=streamer_kit_mic_sink.monitor",
+            "source_name=streamer_kit_mic",
+            "rate=48000",
+            "channels=1",
+            r#"source_properties=device.description="Streamer_Kit_Mic""#,
+        ])?;
+        if !out.status.success() {
+            return Err(PACTL_MISSING.into());
+        }
+    }
+
+    if !existing_sinks.iter().any(|n| n == "streamer_kit_stream_mix") {
+        let out = pactl(&[
+            "load-module",
+            "module-null-sink",
+            "sink_name=streamer_kit_stream_mix",
+            "rate=48000",
+            "channels=2",
+            r#"sink_properties=device.description="Streamer_Kit_Stream_Mix""#,
+        ])?;
+        if !out.status.success() {
+            return Err(PACTL_MISSING.into());
+        }
+        created.push("Streamer Kit Stream Mix (stream bus)");
+    }
+
+    if created.is_empty() {
+        Ok(format!(
+            "'{label}' is already set up — Streamer Kit Mic (virtual mic) and Stream Mix are ready at 48 kHz. Select 'Streamer_Kit_Mic' under Audio Input Device in Meld Studio."
+        ))
+    } else {
+        Ok(format!(
+            "Created {} for '{}' at 48 kHz — select 'Streamer_Kit_Mic' under Audio Input Device in Meld Studio.",
+            created.join(" + "),
+            label
+        ))
+    }
+}
 
 pub fn open_url_in_browser(url: &str) {
     let trimmed = url.trim();
@@ -979,7 +1175,8 @@ pub fn open_url_in_browser(url: &str) {
 
 /// Runs the bundled `drivers/install_stream_driver.ps1` provisioner silently to install, pre-rename,
 /// and lock the WHQL Stream Audio virtual cable (`Stream Audio (Streamer Kit)`) to 48 kHz stereo
-/// while preserving Default Headphones.
+/// while preserving Default Headphones. On Linux the `pactl` provisioner defined above is used.
+#[cfg(not(target_os = "linux"))]
 pub fn run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, String> {
     let safe_desc = sanitize_cable_label(custom_desc)?;
 
@@ -1093,5 +1290,49 @@ mod tests {
             "Stream Audio (Streamer Kit)".to_string(),
         ];
         assert_eq!(pick_restore_capture_target_index(None, &stream_only), None);
+    }
+
+    #[test]
+    fn sanitize_pulse_node_name_strips_shell_metacharacters() {
+        // Shell metacharacters, quotes, and symbols can never survive sanitization.
+        assert_eq!(sanitize_pulse_node_name("My; rm -rf $HOME`id` \"Mic\""), "My_rm_rf_HOMEid_Mic");
+        assert_eq!(sanitize_pulse_node_name("Blue Yeti USB Mic"), "Blue_Yeti_USB_Mic");
+        assert_eq!(sanitize_pulse_node_name("USB-Mic & Cable"), "USB_Mic_Cable");
+        assert_eq!(sanitize_pulse_node_name("a;;;b$$$c```d"), "abcd");
+        // Spaces/hyphens collapse into single underscores; edges are trimmed.
+        assert_eq!(sanitize_pulse_node_name("  Stream   Audio  "), "Stream_Audio");
+        assert_eq!(sanitize_pulse_node_name("---"), "streamer_kit_virtual");
+        // Empty and metacharacter-only input fall back to the safe default.
+        assert_eq!(sanitize_pulse_node_name(""), "streamer_kit_virtual");
+        assert_eq!(sanitize_pulse_node_name(";`$&|\"'<>"), "streamer_kit_virtual");
+        // Unicode and control characters are stripped (no panic, no passthrough).
+        assert_eq!(sanitize_pulse_node_name("Mïc\r\n\t"), "Mc");
+    }
+
+    #[test]
+    fn parse_pactl_short_names_parses_multiline_output() {
+        let stdout = "1\tstreamer_kit_mic_sink\t48000\n\
+2\tstreamer_kit_mic\t48000\n\
+3\talsa_input.usb-BE-2\n\
+\n\
+   \n\
+4\tstreamer_kit_stream_mix\t48000\n";
+        assert_eq!(
+            parse_pactl_short_names(stdout),
+            vec![
+                "streamer_kit_mic_sink".to_string(),
+                "streamer_kit_mic".to_string(),
+                "alsa_input.usb-BE-2".to_string(),
+                "streamer_kit_stream_mix".to_string(),
+            ]
+        );
+
+        // Malformed lines (no node name column) and blank input are skipped silently.
+        assert_eq!(parse_pactl_short_names("1"), Vec::<String>::new());
+        assert_eq!(parse_pactl_short_names(""), Vec::<String>::new());
+        assert_eq!(parse_pactl_short_names("\n\n"), Vec::<String>::new());
+        assert_eq!(parse_pactl_short_names("1\t\n2\t"), Vec::<String>::new());
+        // Junk stdout never panics and yields nothing.
+        assert_eq!(parse_pactl_short_names("not-json; rm -rf /\n`id`"), Vec::<String>::new());
     }
 }
