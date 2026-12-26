@@ -1,0 +1,59 @@
+ID: 008
+Title: Linux Core: cross-platform Cargo config, XDG settings/autostart, /proc detection, MPRIS Now Playing, and Linux RT mic priority
+Deliverable: Cross-platform `.cargo/config.toml` + Linux implementations in `settings/mod.rs`, `media/mod.rs`, `mic/mod.rs` (+ unit tests) with zero regressions on Windows (`#[cfg(windows)]` paths untouched).
+Allowed write paths:
+- .cargo/config.toml
+- src-tauri/Cargo.toml
+- src-tauri/Cargo.lock
+- src-tauri/src/settings/mod.rs
+- src-tauri/src/media/mod.rs
+- src-tauri/src/mic/mod.rs
+- HANDOFF.md
+Done means: `cargo test --manifest-path src-tauri/Cargo.toml`, `npm run test`, `npm run lint`, and `npm run build` all exit 0 with new unit tests covering every Linux helper.
+
+Requirements (ECC + Rattle):
+1. Cross-platform `.cargo/config.toml`:
+   - Remove the hardcoded Windows `target-dir = "D:/streamer-kit-target"` so `cargo test` / `cargo build` works cleanly on Linux, macOS, and Windows (users on Windows can still override with `CARGO_TARGET_DIR` if desired).
+
+2. Linux XDG Config Paths, Autostart, and `/proc` Process Detection (`src-tauri/src/settings/mod.rs`):
+   - **XDG Config Path (`resolve_config_path`):**
+     - Keep portable mode (`local.exists() || dir.join("portable.flag").exists()`) and Windows `APPDATA` behavior 100% unchanged.
+     - Add a pure helper `pub fn resolve_linux_config_dir(xdg_config_home: Option<&str>, home: Option<&str>) -> Option<PathBuf>` that prefers non-empty `XDG_CONFIG_HOME` -> `<xdg>/streamer-kit`, else `<home>/.config/streamer-kit`.
+     - On `#[cfg(target_os = "linux")]` in `resolve_config_path`, use `resolve_linux_config_dir` (creating the dir) before falling back to exe dir — critical so `.deb` (`/usr/bin`) and read-only `.AppImage` installs never try to write next to the binary.
+   - **XDG Autostart (`sync_windows_startup_registry` under `#[cfg(target_os = "linux")]`):**
+     - Keep function name/signature unchanged so callers in `lib.rs` work cross-platform.
+     - Add pure helper `pub fn render_linux_autostart_desktop(exe_path: &str) -> String` producing a valid XDG `.desktop` entry (`Type=Application`, `Name=Streamer Kit`, `Exec="<escaped_exe>" --autostart`, `X-GNOME-Autostart-enabled=true`, `Terminal=false`, `Categories=AudioVideo;Audio;`).
+     - Validate/reject control chars (`\r`, `\n`, `\0`) in `exe_path` to prevent `.desktop` injection.
+     - Write atomically to `<xdg_config_or_home_config>/autostart/streamer-kit.desktop` when `enable == true`, and remove it cleanly when `enable == false` (ignoring `NotFound`).
+     - If `preserve_existing_valid_path == true` and the existing `.desktop` entry already points to an existing executable with `--autostart`, skip rewriting.
+   - **Linux Process Detection (`detect_streaming_processes` under `#[cfg(target_os = "linux")]`):**
+     - Add pure helper `pub fn classify_linux_process_name(comm: &str, cmdline: &str) -> (bool, bool)` returning `(is_discord, is_broadcast)`:
+       - Discord: matches `discord`, `discordptb`, `discordcanary`, `vesktop`, `armcord`, `webcord` (case-insensitive basename/token).
+       - Broadcast studio: matches `obs`, `obs-studio`, `meld`, `meldstudio` (case-insensitive exact binary basename — never false-positive on unrelated substrings like `"jobs"` or `"obsessive"`).
+     - Scan `/proc/<numeric_pid>/comm` (and `/proc/<numeric_pid>/cmdline` if needed) cleanly without panicking on vanished PIDs or permission errors.
+
+3. Linux MPRIS Now Playing over D-Bus (`src-tauri/src/media/mod.rs`):
+   - Add pure-Rust `zbus` (blocking feature) OR `dbus` under `[target.'cfg(target_os = "linux")'.dependencies]` in `src-tauri/Cargo.toml` (prefer `zbus` with `default-features = false, features = ["blocking-api"]` or `dbus` if simpler — no external CLI shelling out to `playerctl`).
+   - Implement `#[cfg(target_os = "linux")] fn run_media_poll_loop(...)` polling `org.mpris.MediaPlayer2.*` bus names on the session D-Bus:
+     - Read `org.mpris.MediaPlayer2.Player` properties: `PlaybackStatus` (`Playing` / `Paused` / `Stopped`), `Metadata` (`xesam:title`, `xesam:artist`, `xesam:album`, `mpris:length` in microseconds, `mpris:artUrl`), and `Position` (microseconds).
+     - Normalize `mpris:length` / `Position` (microseconds -> seconds, clamping negative/overshoot cleanly via pure helper `pub fn normalize_mpris_timeline_secs(pos_us: i64, len_us: i64) -> (f64, f64)`).
+     - Reuse `classify_platform(...)` so Spotify, YouTube Music, Firefox/Chrome/Brave, VLC, etc. classify identically to Windows, respecting `MediaConfig.filter_mode` (`all`, `spotify`, `ytmusic`).
+     - For `mpris:artUrl`: safely support `file://` (reject traversal / non-image / oversized > 2 MB) or `https://` allowlisted hosts, or `None` if unavailable — never panic or block indefinitely.
+     - Honor `shutdown: Arc<AtomicBool>` and exit cleanly within <= 500 ms.
+     - Keep `#[cfg(not(any(windows, target_os = "linux")))]` no-op fallback for macOS/other targets.
+
+4. Linux Real-Time Audio Thread Priority (`src-tauri/src/mic/mod.rs`):
+   - Implement `#[cfg(target_os = "linux")] fn boost_realtime_audio_thread()` using `libc::setpriority(libc::PRIO_PROCESS, 0, -10)` (safe best-effort, never panics if unprivileged — `libc` is already in dependency tree; add `libc = "0.2"` under `[target.'cfg(target_os = "linux")'.dependencies]` if needed).
+   - Keep `#[cfg(windows)]` implementation 100% untouched.
+
+5. ECC + Rattle Tests & Invariants:
+   - Add unit tests in `settings/mod.rs`:
+     - `resolve_linux_config_dir` (XDG set, XDG empty/unset falls back to HOME, both missing -> `None`)
+     - `render_linux_autostart_desktop` (valid format + rejects newline/NUL injection)
+     - `classify_linux_process_name` (detects `obs`, `Discord`, `vesktop`; rejects `"jobs"`, `"obsessive"`, `""`)
+   - Add unit tests in `media/mod.rs`:
+     - `normalize_mpris_timeline_secs` (normal, zero/negative, overshoot clamping)
+   - Never break or modify `#[cfg(windows)]` code paths.
+   - Zero `console.log`, zero hardcoded paths, zero `unwrap()` on untrusted D-Bus or `/proc` input.
+
+After editing, run `cargo test --manifest-path src-tauri/Cargo.toml`, `npm run test`, `npm run lint`, and `npm run build`, and rewrite `HANDOFF.md` (max 150 lines, terse bullets, no code dumps).

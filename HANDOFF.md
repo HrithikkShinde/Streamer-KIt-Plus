@@ -1,39 +1,31 @@
 # HANDOFF — Streamer Kit (`streamer-kit`)
 
-## Overview & Stack
-- **App:** Windows 10/11 lightweight (~100 MB RAM) all-in-one streamer audio, chat, and overlay studio.
-- **Stack:** Rust + Tauri v2 (`src-tauri/`) · React 18 + TypeScript + Vite 6 + Tailwind CSS (`src/`) · Vitest + ESLint.
-- **Core Features:** 48 kHz AI Mic Filter (DeepFilterNet3 / RNNoise, EQ, gate, compressor, hardware mic gain guard), Dual-Mix Audio Router (WASAPI loopback, VOD split, Auto-Duck, Discord IEM Headphone Pad), Smart Ghost Chat HUD (`WDA_EXCLUDEFROMCAPTURE`, Twitch/YouTube/Shorts/Kick), Now Playing overlay, and One-Click Streamer Mode.
+## Goal
+Ship one unified **Streamer Kit** codebase natively on **Windows (`.exe`) + Linux (`.AppImage` / `.deb` / `.rpm`)**, keeping 100% of the cross-platform AI Mic DSP (DeepFilterNet3, Hush Vani, RNNoise, 9-stage broadcast chain) and adding a universal Linux backend (PulseAudio/PipeWire protocol, MPRIS D-Bus, XDG standards, Wayland/X11 polish).
 
-## Repo Map
-- `src/App.tsx`, `src/types.ts`, `src/main.tsx` — Root shell, shared IPC/state types.
-- `src/components/` — `MicPanel.tsx`, `RouterPanel.tsx`, `ChatPanel.tsx`, `ChatOverlayWindow.tsx`, `VolumeMixerWindow.tsx`, `MusicPanel.tsx`, `SettingsPanel.tsx`.
-- `src/utils/` — `chatAudio.ts`, `chatEvents.ts`, `emotes.ts`, `webRuntime.ts`, `__tests__/core.test.ts`.
-- `src-tauri/src/` — `lib.rs` (Tauri commands, window lifecycle, hotkeys, IPC guards), `mic/`, `router/` (incl. `cable.rs`, `loopback.rs`), `chat/`, `media/`, `server/` (local OBS/overlay HTTP server), `settings/`, `updater/`, `tray_icon.rs`, `sha256.rs`.
-- `installer/StreamerKit.iss` — Inno Setup installer script.
-- `.devteam/` — Harness metadata (`devteam.json`), `ecc-rattle-protocol.md`, append-only `lessons.md`, `tasks/`, `logs/`, `judge/`, `out/`.
+## Architecture / Key Files
+- **Frontend:** React 18 + TypeScript + Vite 6 + Tailwind (`src/`) · Vitest (26/26 green) + ESLint.
+- **Backend:** Rust + Tauri v2 (`src-tauri/src/`):
+  - `mic/mod.rs` — 48 kHz AI Mic Filter + 9-stage broadcast DSP + Linux RT `setpriority`.
+  - `router/` (`mod.rs`, `cable.rs`, `loopback.rs`) — Dual-Mix Audio Router (Windows WASAPI/VB-Audio; Linux PulseAudio/PipeWire in `009`–`010`).
+  - `media/mod.rs` — Now Playing (Windows WinRT SMTC + Linux MPRIS D-Bus via `dbus`).
+  - `settings/mod.rs` — Config (Windows APPDATA + Linux XDG), autostart (Registry + Linux `.desktop`), process detection (Win32 + Linux `/proc`), backup/restore.
+  - `chat/`, `server/`, `updater/`, `tray_icon.rs`, `lib.rs`.
+- **Dev Team State:** `.devteam/` (Linux harness at `/run/media/hrithik-linux/Work Linux/Antigravity Projects/dev-harness`).
 
-## Commands
-- `npm.cmd run test` — Vitest (`vitest run`)
-- `npm.cmd run lint` — ESLint (`eslint src`)
-- `npm.cmd run build` — `tsc && vite build`
-- `cargo +stable-x86_64-pc-windows-gnu test --manifest-path src-tauri/Cargo.toml` — Rust unit tests
+## Commands (Linux)
+- `npm run test` — Vitest (`vitest run`)
+- `npm run lint` — ESLint (`eslint src`)
+- `npm run build` — `tsc && vite build`
+- `~/.cargo/bin/cargo test --offline --manifest-path src-tauri/Cargo.toml` — Rust unit tests
 
-## Completed in Task 007 (uncommitted, ready for judge/commit)
-- `src-tauri/src/router/cable.rs`:
-  - Added `pub fn is_stream_cable_capture_hijack(device_name: &str) -> bool` matching Stream Audio / Streamer Kit / Hi-Fi Cable endpoints only (returns `false` for physical mics, `CABLE Output (VB-Audio Virtual Cable)`, and empty strings).
-  - Added pure priority selector `pick_restore_capture_target_index` (preferred mic -> physical mic -> non-stream virtual mic like `CABLE Output`, never another stream cable).
-  - Wired `IPolicyConfig::set_default_endpoint` in `IPolicyConfigVtbl` plus `get_default_endpoint_wide_id` (freeing `PWSTR` via `CoTaskMemFree`), `get_default_endpoint_name`, `restore_default_endpoint` (roles `0, 1, 2`), and `snapshot_safe_defaults`.
-  - Updated `sync_cable_endpoints_48k` (both fast-path and format-sync path) and `rename_endpoints` to snapshot and restore non-stream-cable Default Render & Capture endpoints.
-  - Exported `pub fn restore_default_capture_if_hijacked(preferred_mic_name: Option<&str>) -> Option<String>` (no-op on non-Windows; keeps `ComGuard` first so COM interfaces drop before `CoUninitialize`).
-  - Added unit tests `stream_cable_capture_hijack_detector_matches_only_stream_cable` and `restore_capture_target_priority_never_picks_stream_cable`.
-- `src-tauri/src/lib.rs`:
-  - Called `router::cable::restore_default_capture_if_hijacked(pref)` off the main UI thread on app startup (`.setup()`) and on Windows sleep/wake recovery, passing `mic.get_profile().selected_input` when non-empty.
+## Done
+- **Tasks `001`–`007`:** Windows features, audits, security hardening, Stream Audio hijack fix (`v0.1.36`).
+- **Task `008` (Linux Core):** Cross-platform `.cargo/config.toml`, XDG config/autostart + `/proc` Discord/OBS detection (`settings/mod.rs`), MPRIS D-Bus Now Playing (`media/mod.rs`), Linux RT mic thread priority (`mic/mod.rs`). Verified: **42/42 Rust tests**, **26/26 Vitest**, **ESLint**, **Vite build**.
 
-## Verification Status (Task 007)
-- `cargo +stable-x86_64-pc-windows-gnu test --manifest-path src-tauri/Cargo.toml`: Not runnable inside this sandbox (`C:\Users\Hrithik\.cargo\bin` is outside connected folder); run via `python D:\dev-harness\judge\judge.py 007` or local terminal before committing.
+## Open Questions / Risks
+- `src-tauri/Cargo.lock`, `package-lock.json`, `src-tauri/gen/schemas/linux-schema.json` are currently untracked.
+- Wayland has no `WDA_EXCLUDEFROMCAPTURE` equivalent (handled in Task `011` via OBS Window/Game Capture guidance + OBS Browser Source).
 
-## Key Rules & Lessons (`.devteam/lessons.md`)
-- Judge checks raw substrings — never leave forbidden tokens (e.g., `DWMNCRP_DISABLED`) even in comments.
-- `tokenizeTextWithEmotes` in `src/utils/emotes.ts` takes an optional 3rd `platform` arg (`kickAllowed` gate); keep compatible with `src/utils/__tests__/core.test.ts`.
-- Follow ECC + Rattle protocol (`.devteam/ecc-rattle-protocol.md`) and two-role worker rules (`AGENTS.md`): touch only task-required files, run checks, and rewrite `HANDOFF.md` (<=150 lines, terse bullets, no code dumps).
+## Next Step
+- Execute **Task `009`** (`.devteam/tasks/009.txt`) via Linux `dev-harness` (`delegate.sh 009`): universal Linux virtual mic (`Streamer Kit Mic` + `Streamer Kit Stream Mix`) and physical mic gain guard via `pactl` (PipeWire + PulseAudio).

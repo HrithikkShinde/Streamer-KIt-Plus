@@ -45,7 +45,15 @@ fn boost_realtime_audio_thread() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn boost_realtime_audio_thread() {
+    unsafe {
+        // Best-effort lower nice value for DSP thread; ignored if unprivileged.
+        let _ = libc::setpriority(libc::PRIO_PROCESS, 0, -10);
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn boost_realtime_audio_thread() {}
 
 static SHARED_HUSH: Lazy<Option<Arc<Hush>>> = Lazy::new(|| Hush::new().ok().map(Arc::new));

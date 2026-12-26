@@ -1,2 +1,2 @@
-[build]
-target-dir = "D:/streamer-kit-target"
+# Cross-platform Cargo config.
+# Override target directory via CARGO_TARGET_DIR env var if desired.

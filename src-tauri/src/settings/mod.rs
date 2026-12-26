@@ -82,8 +82,22 @@ pub struct HwMicStatus {
     pub target_pct: u32,
 }
 
+pub fn resolve_linux_config_dir(
+    xdg_config_home: Option<&str>,
+    home: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(xdg) = xdg_config_home.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(xdg).join("streamer-kit"));
+    }
+    if let Some(h) = home.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(h).join(".config").join("streamer-kit"));
+    }
+    None
+}
+
 /// Resolves config file path: uses executable directory in portable mode (if already present
-/// or `portable.flag` exists and folder is writable), otherwise uses `%APPDATA%\StreamerKit\`.
+/// or `portable.flag` exists and folder is writable), otherwise uses `%APPDATA%\StreamerKit\`
+/// on Windows or `$XDG_CONFIG_HOME/streamer-kit/` (`~/.config/streamer-kit/`) on Linux.
 pub fn resolve_config_path(filename: &str) -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -91,6 +105,15 @@ pub fn resolve_config_path(filename: &str) -> PathBuf {
             if local.exists() || dir.join("portable.flag").exists() {
                 return local;
             }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        let home = std::env::var("HOME").ok();
+        if let Some(dir) = resolve_linux_config_dir(xdg.as_deref(), home.as_deref()) {
+            let _ = std::fs::create_dir_all(&dir);
+            return dir.join(filename);
         }
     }
     if let Ok(appdata) = std::env::var("APPDATA") {
@@ -654,7 +677,87 @@ pub fn sync_windows_startup_registry(
     }
 }
 
-#[cfg(not(windows))]
+pub fn render_linux_autostart_desktop(exe_path: &str) -> Result<String, String> {
+    let trimmed = exe_path.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || trimmed.contains('\r')
+        || trimmed.contains('\n')
+    {
+        return Err("Invalid executable path for Linux autostart entry.".into());
+    }
+    let escaped = trimmed.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!(
+        "[Desktop Entry]\nType=Application\nVersion=1.0\nName=Streamer Kit\nComment=All-in-one streamer audio, chat, and overlay studio\nExec=\"{escaped}\" --autostart\nTerminal=false\nCategories=AudioVideo;Audio;\nX-GNOME-Autostart-enabled=true\n"
+    ))
+}
+
+#[cfg(target_os = "linux")]
+pub fn sync_windows_startup_registry(
+    enable: bool,
+    preserve_existing_valid_path: bool,
+) -> Result<(), String> {
+    let autostart_dir = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        let t = xdg.trim();
+        if !t.is_empty() {
+            PathBuf::from(t).join("autostart")
+        } else {
+            PathBuf::from(std::env::var("HOME").map_err(|_| "HOME is not set".to_string())?)
+                .join(".config")
+                .join("autostart")
+        }
+    } else {
+        PathBuf::from(std::env::var("HOME").map_err(|_| "HOME is not set".to_string())?)
+            .join(".config")
+            .join("autostart")
+    };
+    let desktop_path = autostart_dir.join("streamer-kit.desktop");
+
+    if !enable {
+        return match std::fs::remove_file(&desktop_path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Failed to remove Linux autostart entry: {e}")),
+        };
+    }
+
+    if preserve_existing_valid_path {
+        if let Ok(existing) = std::fs::read_to_string(&desktop_path) {
+            if let Some(exec_line) = existing.lines().find_map(|l| l.strip_prefix("Exec=")) {
+                let existing_exe = extract_startup_exe_path(exec_line);
+                if !existing_exe.is_empty()
+                    && Path::new(&existing_exe).exists()
+                    && exec_line.to_ascii_lowercase().contains("--autostart")
+                {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    let exe_str = std::env::current_exe()
+        .map_err(|e| format!("Failed to resolve current executable: {e}"))?
+        .to_string_lossy()
+        .to_string();
+    let content = render_linux_autostart_desktop(&exe_str)?;
+    std::fs::create_dir_all(&autostart_dir)
+        .map_err(|e| format!("Failed to create autostart directory: {e}"))?;
+
+    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = autostart_dir.join(format!(
+        "streamer-kit.desktop.tmp.{}.{}",
+        std::process::id(),
+        seq
+    ));
+    std::fs::write(&tmp_path, content)
+        .map_err(|e| format!("Failed to write temporary autostart entry: {e}"))?;
+    std::fs::rename(&tmp_path, &desktop_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("Failed to activate Linux autostart entry: {e}")
+    })
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn sync_windows_startup_registry(
     _enable: bool,
     _preserve_existing_valid_path: bool,
@@ -800,7 +903,68 @@ pub fn detect_streaming_processes() -> (bool, bool) {
     (discord_running, broadcast_running)
 }
 
-#[cfg(not(windows))]
+pub fn classify_linux_process_name(comm: &str, cmdline: &str) -> (bool, bool) {
+    let check_name = |raw: &str| -> (bool, bool) {
+        let base = raw
+            .trim()
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(".bin")
+            .to_ascii_lowercase();
+        let is_discord = matches!(
+            base.as_str(),
+            "discord"
+                | "discordptb"
+                | "discordcanary"
+                | "vesktop"
+                | "armcord"
+                | "webcord"
+        );
+        let is_broadcast = matches!(
+            base.as_str(),
+            "obs" | "obs-studio" | "meld" | "meldstudio"
+        );
+        (is_discord, is_broadcast)
+    };
+
+    let (d1, b1) = check_name(comm);
+    let first_arg = cmdline.split('\0').next().unwrap_or("");
+    let (d2, b2) = check_name(first_arg);
+    (d1 || d2, b1 || b2)
+}
+
+#[cfg(target_os = "linux")]
+pub fn detect_streaming_processes() -> (bool, bool) {
+    let mut discord_running = false;
+    let mut broadcast_running = false;
+
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return (false, false);
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name_str) = file_name.to_str() else {
+            continue;
+        };
+        if !name_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let pid_path = entry.path();
+        let comm = std::fs::read_to_string(pid_path.join("comm")).unwrap_or_default();
+        let cmdline = std::fs::read_to_string(pid_path.join("cmdline")).unwrap_or_default();
+        let (d, b) = classify_linux_process_name(&comm, &cmdline);
+        discord_running |= d;
+        broadcast_running |= b;
+        if discord_running && broadcast_running {
+            break;
+        }
+    }
+
+    (discord_running, broadcast_running)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn detect_streaming_processes() -> (bool, bool) {
     (false, false)
 }
@@ -944,6 +1108,51 @@ mod tests {
             format_startup_command(r"C:\Program Files\Streamer Kit\StreamerKit.exe"),
             r#""C:\Program Files\Streamer Kit\StreamerKit.exe" --autostart"#
         );
+    }
+
+    #[test]
+    fn linux_config_dir_prefers_xdg_then_home() {
+        assert_eq!(
+            resolve_linux_config_dir(Some("/custom/xdg"), Some("/home/u")),
+            Some(PathBuf::from("/custom/xdg/streamer-kit"))
+        );
+        assert_eq!(
+            resolve_linux_config_dir(Some("   "), Some("/home/u")),
+            Some(PathBuf::from("/home/u/.config/streamer-kit"))
+        );
+        assert_eq!(
+            resolve_linux_config_dir(None, Some("/home/u")),
+            Some(PathBuf::from("/home/u/.config/streamer-kit"))
+        );
+        assert_eq!(resolve_linux_config_dir(None, None), None);
+    }
+
+    #[test]
+    fn linux_autostart_desktop_validates_and_renders() {
+        let desktop =
+            render_linux_autostart_desktop("/usr/bin/streamer-kit").expect("valid path");
+        assert!(desktop.contains("Exec=\"/usr/bin/streamer-kit\" --autostart"));
+        assert!(desktop.contains("X-GNOME-Autostart-enabled=true"));
+        assert!(render_linux_autostart_desktop("").is_err());
+        assert!(render_linux_autostart_desktop("/usr/bin/app\nExec=evil").is_err());
+        assert!(render_linux_autostart_desktop("/usr/bin/app\0bad").is_err());
+    }
+
+    #[test]
+    fn linux_process_classifier_avoids_false_positives() {
+        assert_eq!(classify_linux_process_name("Discord", ""), (true, false));
+        assert_eq!(
+            classify_linux_process_name("electron", "/usr/bin/vesktop\0--flag"),
+            (true, false)
+        );
+        assert_eq!(classify_linux_process_name("obs", "/usr/bin/obs"), (false, true));
+        assert_eq!(
+            classify_linux_process_name("obs-studio", ""),
+            (false, true)
+        );
+        assert_eq!(classify_linux_process_name("jobs", "/usr/bin/jobs"), (false, false));
+        assert_eq!(classify_linux_process_name("obsessive", ""), (false, false));
+        assert_eq!(classify_linux_process_name("", ""), (false, false));
     }
 }
 

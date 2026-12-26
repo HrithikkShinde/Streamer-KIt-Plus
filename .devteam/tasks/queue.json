@@ -62,6 +62,51 @@
       "attempts": 1,
       "score": "4/4",
       "log": ".devteam/logs/007.log"
+    },
+    {
+      "id": "008",
+      "title": "Linux Core: cross-platform Cargo config, XDG settings/autostart, /proc detection, MPRIS Now Playing, and Linux RT mic priority",
+      "status": "done",
+      "depends_on": ["007"],
+      "attempts": 1,
+      "score": "42/42 Rust + 26/26 Vitest",
+      "log": ".devteam/logs/progress.md"
+    },
+    {
+      "id": "009",
+      "title": "Universal Linux Virtual Mic & Hardware Mic Gain Guard via PulseAudio/PipeWire protocol",
+      "status": "pending",
+      "depends_on": ["008"],
+      "attempts": 0,
+      "score": null,
+      "log": null
+    },
+    {
+      "id": "010",
+      "title": "Universal Linux Dual-Mix Audio Router, Per-App Routing, VOD Split, and Auto-Duck via PulseAudio/PipeWire protocol",
+      "status": "pending",
+      "depends_on": ["009"],
+      "attempts": 0,
+      "score": null,
+      "log": null
+    },
+    {
+      "id": "011",
+      "title": "Linux Desktop Polish: low-RAM tray lifecycle, XDG GlobalShortcuts, Wayland/X11 Chat Overlay handling, and Linux Updater",
+      "status": "pending",
+      "depends_on": ["010"],
+      "attempts": 0,
+      "score": null,
+      "log": null
+    },
+    {
+      "id": "012",
+      "title": "Linux Packaging (.AppImage, .deb, .rpm), Tauri bundle config, dual-OS GitHub Actions CI, and final verification",
+      "status": "pending",
+      "depends_on": ["011"],
+      "attempts": 0,
+      "score": null,
+      "log": null
     }
   ]
 }

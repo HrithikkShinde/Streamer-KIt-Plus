@@ -516,7 +516,256 @@ fn poll_gsmtc(
     })
 }
 
-#[cfg(not(windows))]
+pub fn normalize_mpris_timeline_secs(pos_us: i64, len_us: i64) -> (f64, f64) {
+    let duration_secs = if len_us > 0 {
+        (len_us as f64 / 1_000_000.0).max(0.0)
+    } else {
+        0.0
+    };
+    let mut position_secs = if pos_us > 0 {
+        pos_us as f64 / 1_000_000.0
+    } else {
+        0.0
+    };
+    if duration_secs > 0.0 {
+        position_secs = position_secs.clamp(0.0, duration_secs);
+    }
+    (position_secs, duration_secs)
+}
+
+#[cfg(target_os = "linux")]
+fn load_mpris_art_data_url(art_url: &str) -> Option<String> {
+    use base64::Engine as _;
+    const MAX_ART_BYTES: usize = 2 * 1024 * 1024;
+
+    let trimmed = art_url.trim();
+    let raw_path = trimmed.strip_prefix("file://")?;
+    if raw_path.is_empty() || raw_path.contains('\0') {
+        return None;
+    }
+    // Simple percent-decoding for spaces (%20) in local cover art paths
+    let decoded = raw_path.replace("%20", " ");
+    let path = std::path::Path::new(&decoded);
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() as usize > MAX_ART_BYTES {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_ART_BYTES {
+        return None;
+    }
+    let content_type = if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        return None;
+    };
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Some(format!("data:{content_type};base64,{b64}"))
+}
+
+#[cfg(target_os = "linux")]
+fn poll_mpris_once(
+    conn: &dbus::blocking::Connection,
+    filter_mode: &str,
+    last_key: &str,
+    cached_thumb: &Option<String>,
+) -> Option<NowPlayingInfo> {
+    use dbus::arg::{PropMap, RefArg};
+    use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
+    use std::time::Duration;
+
+    let timeout = Duration::from_millis(400);
+    let dbus_proxy = conn.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", timeout);
+    let (names,): (Vec<String>,) = dbus_proxy
+        .method_call("org.freedesktop.DBus", "ListNames", ())
+        .ok()?;
+
+    let mut best_paused: Option<NowPlayingInfo> = None;
+
+    for bus_name in names
+        .into_iter()
+        .filter(|n| n.starts_with("org.mpris.MediaPlayer2."))
+    {
+        let proxy = conn.with_proxy(&bus_name, "/org/mpris/MediaPlayer2", timeout);
+        let status: String = proxy
+            .get("org.mpris.MediaPlayer2.Player", "PlaybackStatus")
+            .unwrap_or_default();
+        let is_playing = status.eq_ignore_ascii_case("playing");
+        if !is_playing && !status.eq_ignore_ascii_case("paused") {
+            continue;
+        }
+
+        let metadata: PropMap = match proxy.get("org.mpris.MediaPlayer2.Player", "Metadata") {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+
+        let title = metadata
+            .get("xesam:title")
+            .and_then(|v| v.0.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if title.is_empty() {
+            continue;
+        }
+
+        let artist = metadata
+            .get("xesam:artist")
+            .and_then(|v| {
+                if let Some(s) = v.0.as_str() {
+                    Some(s.trim().to_string())
+                } else {
+                    v.0.as_iter().map(|it| {
+                        it.filter_map(|item| item.as_str().map(str::trim))
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                }
+            })
+            .unwrap_or_default();
+
+        let album = metadata
+            .get("xesam:album")
+            .and_then(|v| v.0.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        let len_us: i64 = metadata
+            .get("mpris:length")
+            .and_then(|v| v.0.as_i64().or_else(|| v.0.as_u64().map(|u| u as i64)))
+            .unwrap_or(0);
+        let pos_us: i64 = proxy
+            .get("org.mpris.MediaPlayer2.Player", "Position")
+            .unwrap_or(0i64);
+        let (position_secs, duration_secs) = normalize_mpris_timeline_secs(pos_us, len_us);
+
+        let app_id = bus_name
+            .trim_start_matches("org.mpris.MediaPlayer2.")
+            .to_string();
+        let platform = classify_platform(&app_id, &title, &artist, &album);
+        if !matches_filter_mode(&platform, filter_mode) {
+            continue;
+        }
+
+        let key = format!("{app_id}|{title}|{artist}");
+        let thumbnail_data_url = if key == last_key && cached_thumb.is_some() {
+            cached_thumb.clone()
+        } else {
+            metadata
+                .get("mpris:artUrl")
+                .and_then(|v| v.0.as_str())
+                .and_then(load_mpris_art_data_url)
+        };
+
+        let info = NowPlayingInfo {
+            title,
+            artist,
+            album,
+            source_app: app_id,
+            platform,
+            is_playing,
+            position_secs,
+            duration_secs,
+            thumbnail_data_url,
+        };
+        if is_playing {
+            return Some(info);
+        }
+        if best_paused.is_none() {
+            best_paused = Some(info);
+        }
+    }
+
+    best_paused
+}
+
+#[cfg(target_os = "linux")]
+fn run_media_poll_loop(
+    current: Arc<Mutex<NowPlayingInfo>>,
+    tx: broadcast::Sender<NowPlayingInfo>,
+    overlay_tx: broadcast::Sender<MediaOverlayPayload>,
+    config: Arc<Mutex<MediaConfig>>,
+    shutdown: Arc<AtomicBool>,
+) {
+    let mut cached_conn: Option<dbus::blocking::Connection> = None;
+    let mut last_key = String::new();
+    let mut cached_thumb: Option<String> = None;
+    let mut last_broadcast_pos_secs: f64 = 0.0;
+    let mut last_broadcast_at = std::time::Instant::now();
+
+    while !shutdown.load(Ordering::Relaxed) {
+        let cfg = config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+
+        if cached_conn.is_none() {
+            cached_conn = dbus::blocking::Connection::new_session().ok();
+        }
+
+        if let Some(ref conn) = cached_conn {
+            let info = poll_mpris_once(conn, &cfg.filter_mode, &last_key, &cached_thumb)
+                .unwrap_or_default();
+            let key = format!("{}|{}|{}", info.source_app, info.title, info.artist);
+            if key != last_key {
+                last_key = key;
+                cached_thumb = info.thumbnail_data_url.clone();
+            }
+
+            let should_broadcast = {
+                let mut cur = current.lock().unwrap_or_else(|e| e.into_inner());
+                let meta_changed = cur.title != info.title
+                    || cur.artist != info.artist
+                    || cur.album != info.album
+                    || cur.source_app != info.source_app
+                    || cur.platform != info.platform
+                    || cur.is_playing != info.is_playing
+                    || (cur.duration_secs - info.duration_secs).abs() > 0.5
+                    || cur.thumbnail_data_url != info.thumbnail_data_url;
+
+                let elapsed = last_broadcast_at.elapsed().as_secs_f64();
+                let expected_pos = if info.is_playing {
+                    last_broadcast_pos_secs + elapsed
+                } else {
+                    last_broadcast_pos_secs
+                };
+                let seeked = (info.position_secs - expected_pos).abs() > 2.5;
+                let periodic_resync = info.is_playing && elapsed >= 15.0;
+
+                *cur = info.clone();
+                meta_changed || seeked || periodic_resync
+            };
+
+            if should_broadcast {
+                last_broadcast_pos_secs = info.position_secs;
+                last_broadcast_at = std::time::Instant::now();
+                let _ = tx.send(info.clone());
+                let _ = overlay_tx.send(MediaOverlayPayload { info, config: cfg });
+            }
+        }
+
+        // Sleep 800 ms in 100 ms slices so shutdown exits promptly
+        for _ in 0..8 {
+            if shutdown.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn run_media_poll_loop(
     _current: Arc<Mutex<NowPlayingInfo>>,
     _tx: broadcast::Sender<NowPlayingInfo>,
@@ -528,7 +777,9 @@ fn run_media_poll_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_timeline_secs, sanitize_media_config, MediaConfig};
+    use super::{
+        compute_timeline_secs, normalize_mpris_timeline_secs, sanitize_media_config, MediaConfig,
+    };
 
     #[test]
     fn sanitizes_untrusted_media_config_enums() {
@@ -572,5 +823,20 @@ mod tests {
         let (pos4, dur4) = compute_timeline_secs(50 * tick, 10 * tick, 200 * tick);
         assert!((pos4 - 0.0).abs() < 1e-6);
         assert!((dur4 - 150.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn normalizes_mpris_microsecond_timeline_safely() {
+        let (p1, d1) = normalize_mpris_timeline_secs(42_500_000, 180_000_000);
+        assert!((p1 - 42.5).abs() < 1e-6);
+        assert!((d1 - 180.0).abs() < 1e-6);
+
+        let (p2, d2) = normalize_mpris_timeline_secs(-5_000_000, -100);
+        assert!((p2 - 0.0).abs() < 1e-6);
+        assert!((d2 - 0.0).abs() < 1e-6);
+
+        let (p3, d3) = normalize_mpris_timeline_secs(999_000_000, 120_000_000);
+        assert!((p3 - 120.0).abs() < 1e-6);
+        assert!((d3 - 120.0).abs() < 1e-6);
     }
 }

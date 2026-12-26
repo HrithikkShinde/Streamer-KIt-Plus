@@ -1,0 +1,58 @@
+ID: 009
+Title: Universal Linux Virtual Mic & Hardware Mic Gain Guard via PulseAudio/PipeWire (`pactl` protocol)
+Deliverable: Linux virtual cable provisioning (`Streamer Kit Mic` + `Streamer Kit Stream Mix` via PipeWire/PulseAudio `module-null-sink` + `module-remap-source`), Linux sound panel launcher, and Linux physical mic volume get/set (`get_or_set_physical_mic_volume`) with pure parser unit tests. Zero changes to `#[cfg(windows)]` code paths.
+Allowed write paths:
+- src-tauri/src/router/cable.rs
+- src-tauri/src/settings/mod.rs
+- HANDOFF.md
+Done means: `~/.cargo/bin/cargo test --offline --manifest-path src-tauri/Cargo.toml`, `npm run test`, `npm run lint`, and `npm run build` all exit 0.
+
+Requirements (ECC + Rattle):
+1. Keep every `#[cfg(windows)]` block 100% untouched. Do NOT add new Cargo crates (use `std::process::Command` directly with `pactl` + `env("LC_ALL", "C")`, never `sh -c`, zero shell injection).
+
+2. Pure helpers + Linux virtual mic/cable provisioning in `src-tauri/src/router/cable.rs`:
+   - Add pure helper `pub fn sanitize_pulse_node_name(raw: &str) -> String`:
+     - Keeps only ASCII alphanumeric + `_` (converts spaces/hyphens to `_`, strips everything else, collapses repeated `_`, trims leading/trailing `_`).
+     - Falls back to `"streamer_kit_virtual"` if empty.
+   - Add pure helper `pub fn parse_pactl_short_names(stdout: &str) -> Vec<String>`:
+     - Parses `pactl list short sinks` or `pactl list short sources` (tab/whitespace-separated lines where column 1 is the module/node name, skipping blank/malformed lines).
+   - Under `#[cfg(target_os = "linux")]`:
+     - Implement `run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, String>`:
+       - Sanitize label via `sanitize_cable_label(custom_desc)` (fallback `"Streamer Kit Mic"` if empty) and node name via `sanitize_pulse_node_name`.
+       - Check existing sinks (`pactl list short sinks`) and sources (`pactl list short sources`).
+       - If sink `streamer_kit_mic_sink` does not exist, create it via:
+         `pactl load-module module-null-sink sink_name=streamer_kit_mic_sink rate=48000 channels=2 sink_properties=device.description="Streamer_Kit_Mic_Sink"`
+       - If virtual mic source `streamer_kit_mic` does not exist, create it via:
+         `pactl load-module module-remap-source master=streamer_kit_mic_sink.monitor source_name=streamer_kit_mic rate=48000 channels=1 source_properties=device.description="Streamer_Kit_Mic"`
+       - If stream bus sink `streamer_kit_stream_mix` does not exist, create it via:
+         `pactl load-module module-null-sink sink_name=streamer_kit_stream_mix rate=48000 channels=2 sink_properties=device.description="Streamer_Kit_Stream_Mix"`
+       - Return a clear `Ok(...)` status message (idempotent: never creates duplicate virtual sinks/sources if already present).
+       - If `pactl` is missing or cannot connect to PipeWire/PulseAudio, return a clean `Err("PipeWire or PulseAudio (pactl) is required to create Linux virtual audio devices.")`.
+     - Implement `ensure_virtual_cable_matched_48k(selected_device_name: &str) -> Result<bool, String>` and `repair_virtual_cable_sync(selected_device_name: &str) -> Result<String, String>` on Linux: return `Ok(false)` / `Ok("Linux PipeWire/PulseAudio virtual devices run at 48 kHz automatically.".into())` without error.
+     - Implement `open_windows_sound_panel()` on Linux: best-effort spawn first available GUI (`pavucontrol`, `kcmshell6 kcm_pulseaudio`, `gnome-control-center sound`) without blocking or panicking.
+     - Keep `#[cfg(not(any(windows, target_os = "linux")))]` fallbacks for other OSes.
+
+3. Pure helpers + Linux hardware mic volume guard in `src-tauri/src/settings/mod.rs`:
+   - Add pure helper `pub fn parse_pactl_volume_pct(stdout: &str) -> Option<u32>`:
+     - Parses `pactl get-source-volume <source>` output (e.g. `Volume: front-left: 52428 /  80% / -5.81 dB,   front-right: 52428 /  80% / -5.81 dB`), returning the first parsed percentage clamped to `0..=150`.
+   - Under `#[cfg(target_os = "linux")]`:
+     - Implement `get_or_set_physical_mic_volume(preferred_name: Option<&str>, target_pct: Option<u32>) -> Option<(String, u32, bool)>`:
+       - Query default source (`pactl get-default-source`) and list sources (`pactl list short sources`).
+       - Ignore monitor sources (`*.monitor`) and virtual cable sources (`is_virtual_capture_name`).
+       - Pick `preferred_name` if it matches an active non-monitor physical source, else default source (if non-monitor & non-virtual), else first non-monitor non-virtual physical source.
+       - If `target_pct` is `Some(pct)`, clamp to `0..=100` and apply via `pactl set-source-volume <source> <pct>%`.
+       - Read back volume via `pactl get-source-volume <source>` + `parse_pactl_volume_pct`, returning `Some((source_name, current_pct, is_default))`.
+     - Keep `#[cfg(not(any(windows, target_os = "linux")))]` returning `None`.
+
+4. ECC + Rattle Unit Tests & Invariants:
+   - In `src-tauri/src/router/cable.rs` tests:
+     - `sanitize_pulse_node_name` strips shell metacharacters (`;`, `$`, `` ` ``, spaces, quotes) and handles empty input.
+     - `parse_pactl_short_names` parses multi-line `pactl list short` output and ignores empty/malformed lines.
+   - In `src-tauri/src/settings/mod.rs` tests:
+     - `parse_pactl_volume_pct` parses stereo/mono `pactl get-source-volume` output, clamps >150, returns `None` on garbage.
+   - Never invoke `sh -c`; always pass discrete args to `Command::new("pactl")`.
+   - Zero `unwrap()` on subprocess stdout or untrusted device names.
+
+After editing, run:
+`~/.cargo/bin/cargo test --offline --manifest-path src-tauri/Cargo.toml && npm run test && npm run lint && npm run build`
+Then rewrite `HANDOFF.md` (max 150 lines, terse bullets, no code dumps).

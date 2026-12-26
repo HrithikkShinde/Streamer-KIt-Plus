@@ -57,6 +57,10 @@ windows = { version = "0.58", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = "0.9"
+libc = "0.2"
+
 # Run ALL DSP & audio loops (including streamer-kit, rustfft, realfft) with full optimization!
 [profile.dev]
 opt-level = 2

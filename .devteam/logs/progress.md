@@ -5,3 +5,8 @@
 005 | 15m | 1 | 4/4 (100%) | Full post-fix audit complete: 26/26 Vitest, ESLint 0, Vite build OK, 36/36 Rust tests, Clippy 0 errors
 006 | 6.5m | 1 | 7/7 (100%) | Critical I16 left-channel fix, Noise Gate gate_gain, VolumeMixer discardPendingPersists, ChatOverlay glass platform, security hardening (Gemini Desktop App worker)
 007 | 2m | 1 | 4/4 (100%) | Prevent Stream Audio virtual cable from hijacking Windows Default Input/Output + startup/wake guard + 2 new unit tests (Gemini Desktop App worker)
+
+## 2026-12-27 — Task 008 (Linux Core)
+- Status: DONE
+- Files: `.cargo/config.toml`, `src-tauri/Cargo.toml`, `src-tauri/src/mic/mod.rs`, `src-tauri/src/settings/mod.rs`, `src-tauri/src/media/mod.rs`
+- Verification: `cargo test --offline --manifest-path src-tauri/Cargo.toml` (42/42 passed), `npm run test` (26/26 passed), `npm run lint` (0 errors), `npm run build` (clean).
