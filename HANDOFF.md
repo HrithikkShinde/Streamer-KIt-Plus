@@ -10,7 +10,8 @@ Ship one unified **Streamer Kit** codebase natively on **Windows (`.exe`) + Linu
   - `router/` (`mod.rs`, `cable.rs`, `loopback.rs`) — Dual-Mix Audio Router (Windows WASAPI/VB-Audio; Linux PulseAudio/PipeWire via `pactl`).
   - `media/mod.rs` — Now Playing (Windows WinRT SMTC + Linux MPRIS D-Bus via `dbus`).
   - `settings/mod.rs` — Config (Windows APPDATA + Linux XDG), autostart (Registry + Linux `.desktop`), process detection (Win32 + Linux `/proc`), backup/restore, mic volume guard.
-  - `chat/`, `server/`, `updater/`, `tray_icon.rs`, `lib.rs`.
+  - `updater/mod.rs` — GitHub Releases updater: filename/URL validation, SHA-256 digest enforcement, Windows Inno Setup silent launch, Linux XDG staging + AppImage chmod.
+  - `chat/`, `server/`, `tray_icon.rs`, `lib.rs`.
 - **Dev Team State:** `.devteam/` (Linux harness at `/run/media/hrithik-linux/Work Linux/Antigravity Projects/dev-harness`).
 
 ## Commands (Linux)
@@ -23,17 +24,20 @@ Ship one unified **Streamer Kit** codebase natively on **Windows (`.exe`) + Linu
 - **Tasks `001`–`007`:** Windows features, audits, security hardening, Stream Audio hijack fix (`v0.1.36`).
 - **Task `008` (Linux Core):** Cross-platform `.cargo/config.toml`, XDG config/autostart + `/proc` Discord/OBS detection (`settings/mod.rs`), MPRIS D-Bus Now Playing (`media/mod.rs`), Linux RT mic thread priority (`mic/mod.rs`).
 - **Task `009` (Linux Virtual Mic + Mic Gain Guard):**
-  - `router/cable.rs` — pure helpers `sanitize_pulse_node_name`, `parse_pactl_short_names`; Linux `run_bundled_driver_provisioner` (provisions `streamer_kit_mic_sink` + `streamer_kit_stream_mix` sinks and `streamer_kit_mic` remap source at 48 kHz stereo via `module-null-sink` / `module-remap-source`), Linux `ensure_virtual_cable_matched_48k` / `repair_virtual_cable_sync` (48 kHz format sync on our virtual nodes), Linux `open_windows_sound_panel` (opens `pactl`-managed sound settings). All via `Command::new("pactl")` + `LC_ALL=C`, discrete args only, zero `sh -c`, zero `unwrap()` on subprocess output. `#[cfg(not(any(windows, linux)))]` fallbacks preserved.
-  - `settings/mod.rs` — pure `parse_pactl_volume_pct` (first `%` token, clamped `0..=150`); Linux `get_or_set_physical_mic_volume(preferred, pct, allow_unmute)` picks a physical (non-monitor, non-virtual) source, clamps target to `0..=100`, sets via `set-source-volume`, reads back. Non-Windows/non-Linux stub returns `None`.
-  - Zero `#[cfg(windows)]` lines changed; no new Cargo crates. Verified: **45/45 Rust tests**, **26/26 Vitest**, **ESLint clean**, **Vite build green**.
+  - `router/cable.rs` — pure helpers `sanitize_pulse_node_name`, `parse_pactl_short_names`; Linux `run_bundled_driver_provisioner` (provisions `streamer_kit_mic_sink` + `streamer_kit_stream_mix` sinks and `streamer_kit_mic` remap source at 48 kHz stereo via `module-null-sink` / `module-remap-source`), Linux `ensure_virtual_cable_matched_48k` / `repair_virtual_cable_sync`, Linux `open_windows_sound_panel`. All via `Command::new("pactl")` + `LC_ALL=C`, discrete args only, zero `sh -c`, zero `unwrap()` on subprocess output.
+  - `settings/mod.rs` — pure `parse_pactl_volume_pct`; Linux `get_or_set_physical_mic_volume` (clamped `0..=100`, `set-source-volume`, read-back).
 - **Task `010` (Linux Audio Router):**
-  - `router/mod.rs` — Linux `apply_windows_session_volumes` (parses `pactl list sink-inputs`, matches by PID or lowercase binary/app name, sets volume/mute via `set-sink-input-volume` / `set-sink-input-mute`), Linux `read_default_render_endpoint_info` (queries `pactl get-default-sink` + `get-sink-volume`, computes dB from scalar), Linux `set_default_render_endpoint_db` (converts dB to pct via `db_to_pactl_pct`, sets `@DEFAULT_SINK@` volume). Fallback gates changed to `#[cfg(not(any(windows, target_os = "linux")))]`. Added 2 unit tests for `parse_pactl_sink_inputs` and volume/DB conversion edge cases.
-  - Verified: **47/47 Rust tests**, **26/26 Vitest**, **ESLint clean**, **Vite build green**.
+  - `router/mod.rs` — Linux `apply_windows_session_volumes` (PID/binary match via `pactl list sink-inputs`), `read_default_render_endpoint_info`, `set_default_render_endpoint_db` (`db_to_pactl_pct` → `@DEFAULT_SINK@`). Fallback gates `#[cfg(not(any(windows, target_os = "linux")))]`.
+- **Task `011` (Linux Updater + Chat Overlay Click-Through):**
+  - `updater/mod.rs` — new pure helpers `is_linux_installer_filename` (trims, `12..=140` chars, rejects `/ \ ..`, ASCII-alnum + `-_.` only, prefix `streamer-kit`/`streamerkit`, suffix `.appimage`/`.deb`/`.rpm`) and `pick_platform_asset_index` (Linux: `.AppImage` > `.deb` > `.rpm`; Windows: first valid `.exe`, ignoring Linux packages). `is_valid_installer_filename` now accepts Linux packages (Windows check untouched), so `parse_trusted_release_download_url` trusts Linux release URLs. `check_github_releases` selects assets via `pick_platform_asset_index(names, cfg!(target_os = "linux"))` after the trusted-URL filter. `resolve_update_staging_dir` prefers `$XDG_CACHE_HOME/streamer-kit/updates` → `$HOME/.cache/streamer-kit/updates` → temp fallback. `prune_stale_installers` also removes stale `streamer-kit*`/`streamerkit*` `.appimage`/`.deb`/`.rpm`/`.part` files. `download_and_launch_installer` keeps the original asset filename on Linux, gates the MZ/PE header check to `#[cfg(windows)]`, and on Linux chmods `.appimage` downloads `0o755` (best-effort, `PermissionsExt`) with a launch/install instruction message; `#[cfg(not(any(windows, target_os = "linux")))]` fallback kept. 2 new unit tests (`validates_linux_installer_filenames_and_rejects_scripts`, `picks_platform_specific_release_asset`).
+  - `lib.rs` — all three chat-overlay click-through sites now call `win.set_ignore_cursor_events(clickthrough)` under `#[cfg(target_os = "linux")]` (`let _ = hide;` kept where `hide` is unused on Wayland/X11); `#[cfg(not(any(windows, target_os = "linux")))]` no-op fallback kept. Zero `#[cfg(windows)]` lines changed; zero new Cargo crates.
+  - Verified: **49/49 Rust tests**, **26/26 Vitest**, **ESLint clean**, `tsc && vite build` green (combined command exit 0).
 
 ## Open Questions / Risks
 - `src-tauri/Cargo.lock`, `package-lock.json`, `src-tauri/gen/schemas/linux-schema.json` are currently untracked (intentionally left out of the task commit scope).
-- Wayland has no `WDA_EXCLUDEFROMCAPTURE` equivalent (handled in Task `011` via OBS Window/Game Capture guidance + OBS Browser Source).
+- Wayland has no `WDA_EXCLUDEFROMCAPTURE` equivalent (Task `011` covers click-through only; OBS Window/Game Capture guidance + OBS Browser Source still pending).
+- Linux `.deb`/`.rpm` downloads are staged and SHA-verified but not auto-installed (message instructs the user to install the package); a future task could invoke `apt`/`dnf` or `pkexec`.
 - Task `010` should wire the provisioner into first-run setup UX and re-check PipeWire `pactl` compat (module load arguments differ slightly between PulseAudio and PipeWire-pactl).
 
 ## Next Step
-- Tasks `001`–`010` complete. Next: wire provisioner into first-run setup UX, re-check PipeWire `pactl` compat (module load arguments differ between PulseAudio and PipeWire-pactl), implement Task `011` (OBS Window/Game Capture guidance + OBS Browser Source for Wayland).
+- Tasks `001`–`011` complete. Next: OBS Window/Game Capture guidance + OBS Browser Source for Wayland capture; wire virtual-mic provisioner into first-run setup UX; re-check PipeWire `pactl` compat.

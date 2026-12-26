@@ -163,7 +163,31 @@ pub fn compare_release_to_current(
     std::cmp::Ordering::Less
 }
 
+pub fn is_linux_installer_filename(name: &str) -> bool {
+    let n = name.trim();
+    if n.len() < 12 || n.len() > 140 {
+        return false;
+    }
+    if n.contains('/') || n.contains('\\') || n.contains("..") {
+        return false;
+    }
+    if !n
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return false;
+    }
+    let low = n.to_ascii_lowercase();
+    if !(low.starts_with("streamer-kit") || low.starts_with("streamerkit")) {
+        return false;
+    }
+    low.ends_with(".appimage") || low.ends_with(".deb") || low.ends_with(".rpm")
+}
+
 pub fn is_valid_installer_filename(name: &str) -> bool {
+    if is_linux_installer_filename(name) {
+        return true;
+    }
     let n = name.trim();
     if n.len() < 12 || n.len() > 120 {
         return false;
@@ -177,6 +201,23 @@ pub fn is_valid_installer_filename(name: &str) -> bool {
     }
     n.chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+pub fn pick_platform_asset_index(names: &[&str], is_linux: bool) -> Option<usize> {
+    if is_linux {
+        for ext in [".appimage", ".deb", ".rpm"] {
+            if let Some(idx) = names.iter().position(|n| {
+                is_linux_installer_filename(n) && n.to_ascii_lowercase().ends_with(ext)
+            }) {
+                return Some(idx);
+            }
+        }
+        None
+    } else {
+        names
+            .iter()
+            .position(|n| !is_linux_installer_filename(n) && is_valid_installer_filename(n))
+    }
 }
 
 pub fn parse_trusted_release_download_url(url: &str) -> Option<(&str, &str)> {
@@ -331,13 +372,35 @@ async fn fetch_published_asset_sha256(
 
 
 fn resolve_update_staging_dir() -> PathBuf {
-    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        let trimmed = local_app_data.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join("StreamerKit").join("Updates");
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(xdg_cache) = std::env::var("XDG_CACHE_HOME") {
+            let trimmed = xdg_cache.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("streamer-kit").join("updates");
+            }
         }
+        if let Ok(home) = std::env::var("HOME") {
+            let trimmed = home.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed)
+                    .join(".cache")
+                    .join("streamer-kit")
+                    .join("updates");
+            }
+        }
+        std::env::temp_dir().join("StreamerKitUpdates")
     }
-    std::env::temp_dir().join("StreamerKitUpdates")
+    #[cfg(not(target_os = "linux"))]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let trimmed = local_app_data.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("StreamerKit").join("Updates");
+            }
+        }
+        std::env::temp_dir().join("StreamerKitUpdates")
+    }
 }
 
 fn prune_stale_installers(update_dir: &std::path::Path) {
@@ -348,6 +411,13 @@ fn prune_stale_installers(update_dir: &std::path::Path) {
                 let low = name.to_ascii_lowercase();
                 if low.starts_with("streamerkit-setup-")
                     && (low.ends_with(".exe") || low.ends_with(".exe.part"))
+                {
+                    let _ = std::fs::remove_file(&path);
+                } else if (low.starts_with("streamer-kit") || low.starts_with("streamerkit"))
+                    && (low.ends_with(".appimage")
+                        || low.ends_with(".deb")
+                        || low.ends_with(".rpm")
+                        || low.ends_with(".part"))
                 {
                     let _ = std::fs::remove_file(&path);
                 }
@@ -390,13 +460,17 @@ pub async fn check_github_releases() -> Result<UpdateCheckResult, String> {
         if rel.tag_name.trim().eq_ignore_ascii_case("latest-build") {
             continue;
         }
-        let installer_asset = rel.assets.into_iter().find(|a| {
-            is_valid_installer_filename(&a.name)
-                && is_trusted_release_download_url(&a.browser_download_url)
-        });
-        let Some(asset) = installer_asset else {
+        let trusted_assets: Vec<&GitHubAsset> = rel
+            .assets
+            .iter()
+            .filter(|a| is_trusted_release_download_url(&a.browser_download_url))
+            .collect();
+        let asset_names: Vec<&str> = trusted_assets.iter().map(|a| a.name.as_str()).collect();
+        let Some(asset_idx) = pick_platform_asset_index(&asset_names, cfg!(target_os = "linux"))
+        else {
             continue;
         };
+        let asset = trusted_assets[asset_idx];
 
         let build_number = parse_build_number(&rel.tag_name);
         let ord = compare_release_to_current(&rel.tag_name, build_number, &current);
@@ -413,8 +487,8 @@ pub async fn check_github_releases() -> Result<UpdateCheckResult, String> {
             name: display_name,
             published_at: rel.published_at.unwrap_or_default(),
             notes: rel.body.unwrap_or_default().trim().to_string(),
-            asset_name: asset.name,
-            asset_url: asset.browser_download_url,
+            asset_name: asset.name.clone(),
+            asset_url: asset.browser_download_url.clone(),
             asset_size_bytes: asset.size,
             asset_sha256,
             build_number,
@@ -516,7 +590,9 @@ pub async fn download_and_launch_installer(
         .take(40)
         .collect::<String>()
         .replace("..", "");
-    let unique_name = if safe_tag.is_empty()
+    let unique_name = if cfg!(target_os = "linux") {
+        asset_name.to_string()
+    } else if safe_tag.is_empty()
         || !is_valid_installer_filename(&format!("StreamerKit-Setup-{safe_tag}.exe"))
     {
         asset_name.to_string()
@@ -591,6 +667,7 @@ pub async fn download_and_launch_installer(
                 let need = (2 - header_filled).min(chunk.len());
                 header_bytes[header_filled..header_filled + need].copy_from_slice(&chunk[..need]);
                 header_filled += need;
+                #[cfg(windows)]
                 if header_filled == 2 && (header_bytes[0] != b'M' || header_bytes[1] != b'Z') {
                     drop(part_file);
                     let _ = std::fs::remove_file(&part_path);
@@ -626,6 +703,7 @@ pub async fn download_and_launch_installer(
                 "Downloaded installer looks incomplete ({total_written} bytes)."
             ));
         }
+        #[cfg(windows)]
         if header_filled < 2 || header_bytes[0] != b'M' || header_bytes[1] != b'Z' {
             let _ = std::fs::remove_file(&part_path);
             return Err("Downloaded file is not a valid Windows executable.".into());
@@ -688,7 +766,26 @@ pub async fn download_and_launch_installer(
         ))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        if final_path
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".appimage")
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                &final_path,
+                std::fs::Permissions::from_mode(0o755),
+            );
+        }
+        Ok(format!(
+            "Downloaded Linux update to {}. Launch the AppImage or install the package to complete the update.",
+            final_path.display()
+        ))
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Ok(format!(
             "Downloaded installer to {} (Windows required to execute).",
@@ -727,6 +824,51 @@ mod tests {
         assert!(!is_valid_installer_filename("../StreamerKit-Setup-0.1.0.exe"));
         assert!(!is_valid_installer_filename("StreamerKit-Setup-0.1.0.bat"));
         assert!(!is_valid_installer_filename("StreamerKit.exe"));
+    }
+
+    #[test]
+    fn validates_linux_installer_filenames_and_rejects_scripts() {
+        assert!(is_linux_installer_filename(
+            "Streamer-Kit_0.1.37_amd64.AppImage"
+        ));
+        assert!(is_linux_installer_filename("streamer-kit_0.1.37_amd64.deb"));
+        assert!(is_linux_installer_filename("streamer-kit-0.1.37-1.x86_64.rpm"));
+        assert!(!is_linux_installer_filename("../evil.AppImage"));
+        assert!(!is_linux_installer_filename("streamer-kit.sh"));
+        assert!(!is_linux_installer_filename("random.deb"));
+        assert!(!is_linux_installer_filename("streamer-kit_0.1.37_amd64.exe"));
+
+        // Combined gate accepts both Linux packages and the Windows installer.
+        assert!(is_valid_installer_filename("streamer-kit_0.1.37_amd64.deb"));
+        assert!(is_valid_installer_filename("StreamerKit-Setup-0.1.0.exe"));
+        assert!(!is_valid_installer_filename("streamer-kit.sh"));
+    }
+
+    #[test]
+    fn picks_platform_specific_release_asset() {
+        let names = [
+            "streamer-kit-0.1.37-1.x86_64.rpm",
+            "streamerkit-setup-0.1.37.exe",
+            "streamer-kit_0.1.37_amd64.AppImage",
+            "streamer-kit_0.1.37_amd64.deb",
+        ];
+        // Linux prefers .AppImage over .deb and .rpm; ignores .exe.
+        assert_eq!(pick_platform_asset_index(&names, true), Some(2));
+        // Windows picks the .exe; ignores Linux packages.
+        assert_eq!(pick_platform_asset_index(&names, false), Some(1));
+
+        let deb_first = [
+            "streamer-kit_0.1.37_amd64.deb",
+            "streamer-kit_0.1.37_amd64.AppImage",
+        ];
+        assert_eq!(pick_platform_asset_index(&deb_first, true), Some(1));
+
+        let rpm_only = ["random.deb", "streamer-kit-0.1.37-1.x86_64.rpm"];
+        assert_eq!(pick_platform_asset_index(&rpm_only, true), Some(1));
+        assert_eq!(pick_platform_asset_index(&["random.deb"], true), None);
+
+        assert_eq!(pick_platform_asset_index(&[], true), None);
+        assert_eq!(pick_platform_asset_index(&["evil.exe"], false), None);
     }
 
     #[test]

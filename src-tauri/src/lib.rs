@@ -771,7 +771,11 @@ async fn apply_streamer_mode_internal(
             if let Some(win) = app_hud.get_webview_window("chat-overlay") {
                 apply_ghost_hud_win32_flags(&win, true, clickthrough);
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
+            if let Some(win) = app_hud.get_webview_window("chat-overlay") {
+                let _ = win.set_ignore_cursor_events(clickthrough);
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
             let _ = (&app_hud, clickthrough);
         });
         let _ = sync_and_emit_overlay_state(&app, &chat);
@@ -1669,7 +1673,14 @@ fn update_chat_config(
         if let Some(win) = app_hud.get_webview_window("chat-overlay") {
             apply_ghost_hud_win32_flags(&win, hide, clickthrough);
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            let _ = hide;
+            if let Some(win) = app_hud.get_webview_window("chat-overlay") {
+                let _ = win.set_ignore_cursor_events(clickthrough);
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         let _ = (&app_hud, hide, clickthrough);
     });
     let _ = app.emit("chat-config-updated", &config);
@@ -1742,7 +1753,14 @@ async fn connect_chats(
         if let Some(win) = app_hud.get_webview_window("chat-overlay") {
             apply_ghost_hud_win32_flags(&win, hide, clickthrough);
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            let _ = hide;
+            if let Some(win) = app_hud.get_webview_window("chat-overlay") {
+                let _ = win.set_ignore_cursor_events(clickthrough);
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         let _ = (&app_hud, hide, clickthrough);
     });
     let _ = app.emit("chat-config-updated", &config);
