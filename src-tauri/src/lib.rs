@@ -91,6 +91,12 @@ fn restore_main_window(app: &AppHandle, always_hide_taskbar: bool) {
     }
 }
 
+/// The Bot & Rewards panel is hidden for now. The engine is kept intact but
+/// dormant so nothing replies to chat, runs timers, accrues loyalty points, or
+/// handles Twitch redemptions behind a UI the user cannot see or stop.
+/// Flip this to `true` to bring the panel back.
+const BOT_ENGINE_ACTIVE: bool = false;
+
 #[cfg(windows)]
 struct SingleInstanceGuard {
     mutex_handle: isize,
@@ -2504,8 +2510,17 @@ pub fn run() {
                                 .lock()
                                 .map(|c| c.streamer_name.clone())
                                 .unwrap_or_default();
-                            let bot_res =
-                                bot_chat_ref.handle_chat_message(&msg, &np, &streamer_name);
+                            let bot_res = if BOT_ENGINE_ACTIVE {
+                                bot_chat_ref.handle_chat_message(&msg, &np, &streamer_name)
+                            } else {
+                                BotProcessResult {
+                                    matched: false,
+                                    reply: None,
+                                    action: None,
+                                    redemption_entry: None,
+                                    config_changed: false,
+                                }
+                            };
 
                             if let Some(action) = bot_res.action {
                                 let app_a = handle_chat.clone();
@@ -2620,6 +2635,10 @@ pub fn run() {
                             break;
                         }
                         ticks = ticks.wrapping_add(1);
+                        if !BOT_ENGINE_ACTIVE {
+                            // Bot panel hidden: no timers, no loyalty accrual.
+                            continue;
+                        }
                         let np = media_bg
                             .current
                             .lock()
