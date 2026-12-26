@@ -1,6 +1,6 @@
 # ECC + Rattle Engineering Protocol (Global Dev-Team v6 Standard)
 
-Every project managed by `D:\dev-harness` enforces **ECC v2.2.3** (Everything Claude Code) engineering discipline + **Rattle** formal-contract & invariant thinking across Antigravity (Orchestrator) and Gemini Desktop App / Local Qwen4 (Workers).
+Every project managed by `dev-harness` enforces **ECC v2.2.3** (Everything Claude Code) engineering discipline + **Rattle** formal-contract & invariant thinking across Antigravity (Orchestrator) and Gemini App / Local Qwen4 (Workers).
 
 ---
 

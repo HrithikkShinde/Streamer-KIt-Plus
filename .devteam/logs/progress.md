@@ -15,3 +15,18 @@
 - Status: DONE (commit `15bb3e9`)
 - Files: `src-tauri/src/router/cable.rs`, `src-tauri/src/settings/mod.rs`, `HANDOFF.md`
 - Verification: `cargo test --offline --manifest-path src-tauri/Cargo.toml` (45/45 passed), `npm run test` (26/26 passed), `npm run lint` (0 errors), `npm run build` (clean).
+
+## 2026-12-27 — Task 010 (Universal Linux Audio Router & IEM Pad)
+- Status: DONE (commit `fd6d6c7`, 3m 02s worker runtime)
+- Files: `src-tauri/src/router/mod.rs`, `HANDOFF.md`, `.devteam/lessons.md`
+- Verification: `cargo test --offline --manifest-path src-tauri/Cargo.toml` (47/47 passed), `npm run test` (26/26 passed), `npm run lint` (0 errors), `npm run build` (clean).
+
+## 2026-12-27 — Task 011 (Linux Updater & Chat Overlay Click-Through)
+- Status: DONE (5m 31s worker runtime)
+- Files: `src-tauri/src/updater/mod.rs`, `src-tauri/src/lib.rs`, `HANDOFF.md`
+- Verification: `cargo test --offline --manifest-path src-tauri/Cargo.toml` (49/49 passed), `npm run test` (26/26 passed), `npm run lint` (0 errors), `npm run build` (clean).
+
+## 2026-12-27 — Task 012 (Linux Packaging, Dual-OS CI & Build Script)
+- Status: DONE (commit `3a47b8a`, 2m 03s worker runtime)
+- Files: `src-tauri/tauri.conf.json`, `.github/workflows/build-linux-packages.yml`, `scripts/build-linux.sh`, `HANDOFF.md`, `.devteam/lessons.md`
+- Verification: `bash -n scripts/build-linux.sh`, `cargo test --offline` (49/49 passed), `npm run test` (26/26 passed), `npm run lint` (0 errors), `npm run build` (clean).

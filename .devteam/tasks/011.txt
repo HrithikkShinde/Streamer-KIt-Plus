@@ -1,0 +1,44 @@
+ID: 011
+Title: Linux Updater (.AppImage/.deb/.rpm + XDG cache) and Linux Chat Overlay Click-Through
+Deliverable: Linux release asset validation, XDG update staging dir, executable `.AppImage` handling in `src-tauri/src/updater/mod.rs`, plus Linux `set_ignore_cursor_events` in `src-tauri/src/lib.rs`, with unit tests. Zero changes to `#[cfg(windows)]` blocks, zero new Cargo crates.
+Allowed write paths:
+- src-tauri/src/updater/mod.rs
+- src-tauri/src/lib.rs
+- HANDOFF.md
+Done means: `~/.cargo/bin/cargo test --offline --manifest-path src-tauri/Cargo.toml`, `npm run test`, `npm run lint`, and `npm run build` all exit 0.
+
+STRICT SPEED RULE:
+- Only read the exact line ranges listed below. Do NOT scan the entire 3,200-line `lib.rs`.
+- Keep every `#[cfg(windows)]` block and all existing Windows updater tests 100% untouched.
+
+Requirements (ECC + Rattle):
+1. `src-tauri/src/updater/mod.rs` (read lines 160–210, 330–410, 680–720, and tests at the bottom):
+   - Add pure helper `pub fn is_linux_installer_filename(name: &str) -> bool`:
+     - Trims `name`, checks length `12..=140`, rejects `/`, `\`, `..`, and any char outside ASCII alphanumeric + `'-' | '_' | '.'`.
+     - Lowercase must start with `"streamer-kit"` or `"streamerkit"` and end with `".appimage"`, `".deb"`, or `".rpm"`.
+   - Update `is_valid_installer_filename(name: &str) -> bool`:
+     - Return `true` if existing Windows `streamerkit-setup-*.exe` check passes OR `is_linux_installer_filename(name)` passes.
+   - Add pure helper `pub fn pick_platform_asset_index(names: &[&str], is_linux: bool) -> Option<usize>`:
+     - When `is_linux == true`: prefers first valid `.appimage`, else `.deb`, else `.rpm` (all checked with `is_linux_installer_filename`).
+     - When `is_linux == false`: picks first valid Windows `.exe` (`!is_linux_installer_filename(n) && is_valid_installer_filename(n)`).
+   - In `resolve_update_staging_dir()` (line ~333):
+     - Under `#[cfg(target_os = "linux")]`, prefer `$XDG_CACHE_HOME/streamer-kit/updates` if non-empty, else `$HOME/.cache/streamer-kit/updates`, before falling back to `std::env::temp_dir().join("StreamerKitUpdates")`.
+   - In `prune_stale_installers()` (line ~343):
+     - Also clean stale Linux `.appimage`, `.deb`, `.rpm` and `.part` files starting with `streamer-kit` / `streamerkit`.
+   - In `check_github_releases()` (line ~390):
+     - Select asset using `pick_platform_asset_index` with `cfg!(target_os = "linux")` (while still verifying `is_trusted_release_download_url(&a.browser_download_url)`).
+   - In `download_and_install_release()` (line ~691):
+     - Under `#[cfg(target_os = "linux")]`: if `final_path` ends with `.appimage` (case-insensitive), set mode `0o755` via `std::os::unix::fs::PermissionsExt` (best-effort) and return `Ok(format!("Downloaded Linux update to {}. Launch the AppImage or install the package to complete the update.", final_path.display()))`.
+     - Keep `#[cfg(not(any(windows, target_os = "linux")))]` fallback.
+   - Add unit tests in `updater::tests`:
+     - `validates_linux_installer_filenames_and_rejects_scripts` (accepts `Streamer-Kit_0.1.37_amd64.AppImage`, `streamer-kit_0.1.37_amd64.deb`, `streamer-kit-0.1.37-1.x86_64.rpm`; rejects `../evil.AppImage`, `streamer-kit.sh`, `random.deb`).
+     - `picks_platform_specific_release_asset` (verifies Linux prefers `.AppImage` > `.deb` > `.rpm` and ignores `.exe`; Windows picks `.exe` and ignores `.AppImage`).
+
+2. `src-tauri/src/lib.rs` (ONLY read lines 760–785 and 1660–1755):
+   - At the `#[cfg(not(windows))]` chat-overlay clickthrough hooks (lines ~774 and ~1672 and ~1745), replace the unused `let _ = (&app_hud, ...)` with:
+     - `#[cfg(target_os = "linux")]` calling `if let Some(win) = app_hud.get_webview_window("chat-overlay") { let _ = win.set_ignore_cursor_events(clickthrough); }` (keep `let _ = hide;` where `hide` is unused on Wayland/X11).
+     - Keep `#[cfg(not(any(windows, target_os = "linux")))]` no-op fallback.
+
+Immediately run:
+`~/.cargo/bin/cargo test --offline --manifest-path src-tauri/Cargo.toml && npm run test && npm run lint && npm run build`
+Then rewrite `HANDOFF.md` (max 150 lines) and exit.

@@ -102,36 +102,41 @@
     {
       "id": "010",
       "title": "Universal Linux Dual-Mix Audio Router, Per-App Routing, VOD Split, and Auto-Duck via PulseAudio/PipeWire protocol",
-      "status": "running",
+      "status": "done",
       "depends_on": [
         "009"
       ],
       "attempts": 2,
-      "score": null,
-      "log": null,
-      "started": "2026-12-26T23:06:14.545375+00:00"
+      "score": "47/47 Rust + 26/26 Vitest",
+      "log": ".devteam/logs/010.log",
+      "started": "2026-12-26T23:06:14.545375+00:00",
+      "finished": "2026-12-26T23:09:16.894516+00:00"
     },
     {
       "id": "011",
       "title": "Linux Desktop Polish: low-RAM tray lifecycle, XDG GlobalShortcuts, Wayland/X11 Chat Overlay handling, and Linux Updater",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "010"
       ],
-      "attempts": 0,
-      "score": null,
-      "log": null
+      "attempts": 1,
+      "score": "49/49 Rust + 26/26 Vitest",
+      "log": ".devteam/logs/011.log",
+      "started": "2026-12-26T23:19:20.006817+00:00",
+      "finished": "2026-12-26T23:24:50.915473+00:00"
     },
     {
       "id": "012",
       "title": "Linux Packaging (.AppImage, .deb, .rpm), Tauri bundle config, dual-OS GitHub Actions CI, and final verification",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "011"
       ],
-      "attempts": 0,
-      "score": null,
-      "log": null
+      "attempts": 1,
+      "score": "49/49 Rust + 26/26 Vitest",
+      "log": ".devteam/logs/012.log",
+      "started": "2026-12-26T23:26:40.004157+00:00",
+      "finished": "2026-12-26T23:28:43.191769+00:00"
     }
   ]
 }
