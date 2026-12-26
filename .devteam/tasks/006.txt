@@ -1,0 +1,54 @@
+ID: 006
+Title: Fix critical I16 left-channel silence, Noise Gate gain, VolumeMixer backup overwrite, ChatOverlay glass emote platform, and security hardening
+Deliverable: All 8 concrete bugs below fixed cleanly across Rust, React, and Inno Setup, with all Rust tests, Vitest tests, ESLint, and Vite build passing, and HANDOFF.md rewritten
+Allowed write paths:
+- src-tauri/src/router/mod.rs
+- src-tauri/src/mic/mod.rs
+- src-tauri/src/lib.rs
+- src-tauri/src/settings/mod.rs
+- src-tauri/src/server/mod.rs
+- installer/StreamerKit.iss
+- src/components/VolumeMixerWindow.tsx
+- src/components/ChatOverlayWindow.tsx
+- src/components/SettingsPanel.tsx
+- src/components/MicPanel.tsx
+- src/utils/chatAudio.ts
+- HANDOFF.md
+Judge: python D:\dev-harness\judge\judge.py 006
+Done means: judge score 100% (all checks + cargo test + npm run test + npm run lint + npm run build exit 0)
+
+Tasks to implement:
+1. [CRITICAL] src-tauri/src/router/mod.rs (~L1166-1174 in `spawn_preview_player` and ~L1422-1430 in `spawn_stream_cable_player`):
+   - Both `SampleFormat::I16` callbacks dropped `* 32767.0` on `frame[0]` during mono-downmix refactor, silencing the left/mono channel.
+   - Fix both to: `frame[0] = ((if frame.len() >= 2 { l } else { mono }) * 32767.0).clamp(-32768.0, 32767.0) as i16;`
+
+2. [MEDIUM] src-tauri/src/mic/mod.rs (~L985-987):
+   - When `cfg.noise_gate.enabled == false`, the `else` branch sets `self.last_gate_open = true;` without setting `self.gate_gain = 1.0;`, leaving AGC positive boost and Compressor makeup gain stuck at 0.0.
+   - Fix: add `self.gate_gain = 1.0;` in that `else` branch.
+
+3. [MEDIUM] src-tauri/src/lib.rs:
+   - In `hide_main_to_tray` (~L484-490): add `MAIN_WINDOW_VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);` and guard `window.label() != "main"`.
+   - Add `window: tauri::WebviewWindow` and `if window.label() != "main" { return Err("Only permitted from the main window.".into()); }` (or early `return` for void commands) on: `set_hw_mic_volume`, `set_streamer_mode`, `toggle_streamer_mode`, `repair_virtual_cable_audio`, `open_sound_control_panel`.
+
+4. [HIGH] installer/StreamerKit.iss (~L48):
+   - Replace unqualified `Filename: "powershell.exe"` in `[Run]` with `Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"`.
+
+5. [MEDIUM] src-tauri/src/settings/mod.rs (~L245-280 `validate_backup_folder_path`) & src-tauri/src/server/mod.rs:
+   - In `validate_backup_folder_path`, on `#[cfg(windows)]` inspect `dir.components().next()` and require `std::path::Component::Prefix(p)` with `matches!(p.kind(), std::path::Prefix::Disk(_))` so mixed-slash UNC paths (`\/attacker\share`) are rejected. Add a unit test case for `\/attacker\share` in `settings::tests::backup_folder_validator_rejects_unc_and_traversal`.
+   - In `src-tauri/src/server/mod.rs`, add `(header::X_FRAME_OPTIONS, "DENY")` to the HTML overlay responses and restrict `safeThumbUrl` (~L856) to `data:image/` URLs only (matching `MusicPanel.tsx`).
+
+6. [HIGH] src/components/VolumeMixerWindow.tsx (~L418-422):
+   - In the `backup-restored` listener, do NOT call `flushPendingPersists()` (which writes stale pre-restore faders over the restored backup!). Add a `discardPendingPersists()` helper that clears timers and pending maps without invoking IPC, and call `discardPendingPersists()` before `loadInstant()`.
+
+7. [HIGH] src/components/ChatOverlayWindow.tsx (~L359):
+   - Pass `m.platform` as 3rd argument to `renderTextWithEmotes(m.text, m.emotes, m.platform)` in the Glass (`hud_theme === "glass"`) branch too.
+
+8. [HIGH/MEDIUM] src/components/SettingsPanel.tsx, src/components/MicPanel.tsx, src/utils/chatAudio.ts:
+   - In `SettingsPanel.tsx` (~L309-329): skip the 2s interval when `typeof document !== "undefined" && document.hidden`.
+   - In `MicPanel.tsx` (~L750-759 `handleToggleMonitor` and ~L633 `handleApplyPreset`): increment `pushSeqRef.current` and clear `persistSettingsTimerRef` / `pendingSettingsRef` before applying `rawSettings`, and add `if (!band) return;` in `handleSvgPointerMove` (~L812).
+   - In `src/utils/chatAudio.ts` (~L286-337 `speakPrivateWhisperTts`): track `cancelCooldownUntil` so utterances arriving within 50ms of `speechSynthesis.cancel()` are also deferred in FIFO order instead of jumping ahead or being dropped by WebView2.
+
+After completing all edits, run:
+- `npm.cmd run test && npm.cmd run lint && npm.cmd run build`
+- `cargo +stable-x86_64-pc-windows-gnu test --manifest-path src-tauri/Cargo.toml`
+Then rewrite `HANDOFF.md` (max 150 lines, terse bullets, no code dumps).

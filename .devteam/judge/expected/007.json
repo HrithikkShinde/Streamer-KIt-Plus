@@ -1,0 +1,28 @@
+{
+  "checks": [
+    {
+      "name": "cable.rs defines is_stream_cable_capture_hijack helper",
+      "type": "file_contains",
+      "path": "src-tauri/src/router/cable.rs",
+      "contains": "pub fn is_stream_cable_capture_hijack"
+    },
+    {
+      "name": "cable.rs defines restore_default_capture_if_hijacked",
+      "type": "file_contains",
+      "path": "src-tauri/src/router/cable.rs",
+      "contains": "pub fn restore_default_capture_if_hijacked"
+    },
+    {
+      "name": "lib.rs calls restore_default_capture_if_hijacked on startup",
+      "type": "file_contains",
+      "path": "src-tauri/src/lib.rs",
+      "contains": "restore_default_capture_if_hijacked"
+    },
+    {
+      "name": "Rust unit tests pass (including new cable hijack unit tests)",
+      "type": "exit_zero",
+      "command": "cargo +stable-x86_64-pc-windows-gnu test --manifest-path src-tauri/Cargo.toml",
+      "timeout": 420
+    }
+  ]
+}

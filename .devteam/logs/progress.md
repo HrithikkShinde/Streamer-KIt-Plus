@@ -3,3 +3,5 @@
 003 | 12m | 1 | 5/5 (100%) | MAIN_WINDOW_VISIBLE sync, privileged IPC window guards, secondary-windows capability, OBS overlay headers verified
 004 | 15m | 1 | 3/3 (100%) | React tray polling pause, MicPanel favorites/EQ, chatAudio Unicode mentions & deferred TTS, emotes platform scope, 26/26 Vitest green
 005 | 15m | 1 | 4/4 (100%) | Full post-fix audit complete: 26/26 Vitest, ESLint 0, Vite build OK, 36/36 Rust tests, Clippy 0 errors
+006 | 6.5m | 1 | 7/7 (100%) | Critical I16 left-channel fix, Noise Gate gate_gain, VolumeMixer discardPendingPersists, ChatOverlay glass platform, security hardening (Gemini Desktop App worker)
+007 | 2m | 1 | 4/4 (100%) | Prevent Stream Audio virtual cable from hijacking Windows Default Input/Output + startup/wake guard + 2 new unit tests (Gemini Desktop App worker)

@@ -9,39 +9,31 @@
 - `src/App.tsx`, `src/types.ts`, `src/main.tsx` — Root shell, shared IPC/state types.
 - `src/components/` — `MicPanel.tsx`, `RouterPanel.tsx`, `ChatPanel.tsx`, `ChatOverlayWindow.tsx`, `VolumeMixerWindow.tsx`, `MusicPanel.tsx`, `SettingsPanel.tsx`.
 - `src/utils/` — `chatAudio.ts`, `chatEvents.ts`, `emotes.ts`, `webRuntime.ts`, `__tests__/core.test.ts`.
-- `src-tauri/src/` — `lib.rs` (Tauri commands, window lifecycle, hotkeys, IPC guards), `mic/`, `router/` (incl. `loopback.rs`), `chat/`, `media/`, `server/` (local OBS/overlay HTTP server), `settings/`, `updater/`, `tray_icon.rs`, `sha256.rs`.
-- `src-tauri/capabilities/` — `default.json`, `secondary-windows.json` (generated schemas in `src-tauri/gen/schemas/`).
-- `.devteam/` — Harness metadata (`devteam.json`), append-only `lessons.md`, `tasks/`, `logs/`, `judge/`, `out/`.
+- `src-tauri/src/` — `lib.rs` (Tauri commands, window lifecycle, hotkeys, IPC guards), `mic/`, `router/` (incl. `cable.rs`, `loopback.rs`), `chat/`, `media/`, `server/` (local OBS/overlay HTTP server), `settings/`, `updater/`, `tray_icon.rs`, `sha256.rs`.
+- `installer/StreamerKit.iss` — Inno Setup installer script.
+- `.devteam/` — Harness metadata (`devteam.json`), `ecc-rattle-protocol.md`, append-only `lessons.md`, `tasks/`, `logs/`, `judge/`, `out/`.
 
 ## Commands
-- `npm run dev` — Vite dev server
-- `npm run build` — `tsc && vite build`
-- `npm run lint` — `eslint src`
-- `npm run test` — `vitest run`
-- `npm run tauri` — Tauri CLI (Rust build/dev)
+- `npm.cmd run test` — Vitest (`vitest run`)
+- `npm.cmd run lint` — ESLint (`eslint src`)
+- `npm.cmd run build` — `tsc && vite build`
+- `cargo +stable-x86_64-pc-windows-gnu test --manifest-path src-tauri/Cargo.toml` — Rust unit tests
 
-## Git State
-- **Branch:** `main`
-- **HEAD:** `e50d4a4`
-- **Working tree:** Clean tracked files; untracked `.devteam/`, `AGENTS.md`, `HANDOFF.md`.
+## Completed in Task 007 (uncommitted, ready for judge/commit)
+- `src-tauri/src/router/cable.rs`:
+  - Added `pub fn is_stream_cable_capture_hijack(device_name: &str) -> bool` matching Stream Audio / Streamer Kit / Hi-Fi Cable endpoints only (returns `false` for physical mics, `CABLE Output (VB-Audio Virtual Cable)`, and empty strings).
+  - Added pure priority selector `pick_restore_capture_target_index` (preferred mic -> physical mic -> non-stream virtual mic like `CABLE Output`, never another stream cable).
+  - Wired `IPolicyConfig::set_default_endpoint` in `IPolicyConfigVtbl` plus `get_default_endpoint_wide_id` (freeing `PWSTR` via `CoTaskMemFree`), `get_default_endpoint_name`, `restore_default_endpoint` (roles `0, 1, 2`), and `snapshot_safe_defaults`.
+  - Updated `sync_cable_endpoints_48k` (both fast-path and format-sync path) and `rename_endpoints` to snapshot and restore non-stream-cable Default Render & Capture endpoints.
+  - Exported `pub fn restore_default_capture_if_hijacked(preferred_mic_name: Option<&str>) -> Option<String>` (no-op on non-Windows; keeps `ComGuard` first so COM interfaces drop before `CoUninitialize`).
+  - Added unit tests `stream_cable_capture_hijack_detector_matches_only_stream_cable` and `restore_capture_target_priority_never_picks_stream_cable`.
+- `src-tauri/src/lib.rs`:
+  - Called `router::cable::restore_default_capture_if_hijacked(pref)` off the main UI thread on app startup (`.setup()`) and on Windows sleep/wake recovery, passing `mic.get_profile().selected_input` when non-empty.
 
-## Recent History (last 10 commits)
-- `e50d4a4` — 004c: handle `backup-restored` in `VolumeMixerWindow`.
-- `5548727` — 004b: pause `RouterPanel` polling when hidden and guard IEM pad drag.
-- `96e15d1` — 004: React tray polling pause, mic/chat bug fixes, 26/26 Vitest tests green.
-- `e75c57d` — 003: Rust `MAIN_WINDOW_VISIBLE` sync, privileged IPC window guards, OBS overlay headers (`secondary-windows.json`).
-- `fb331c3` — 002: Stream Audio virtual cable auto-retry, virtual-cable output warning, tap cleanup, `core.test.ts` + `emotes.ts` fixes.
-- `dc32b2f` — 001: Chat Overlay full transparency, strip Min/Max/Close, Alt+F4 protection.
-- `9454bf1` — fix: resolve volume-mixer deadlock, chat alert spoofing, DSP hotspots, security hardening.
-- `30f2a7a` — perf(window): lazy-create `volume-mixer` window on first open to reduce startup RAM.
-- `4c08da5` — refactor: improve chat parsing, audio handling, streamer mode stability.
-- `ab488b7` — perf(mic): optimize voice gate and tray polling latency.
+## Verification Status (Task 007)
+- `cargo +stable-x86_64-pc-windows-gnu test --manifest-path src-tauri/Cargo.toml`: Not runnable inside this sandbox (`C:\Users\Hrithik\.cargo\bin` is outside connected folder); run via `python D:\dev-harness\judge\judge.py 007` or local terminal before committing.
 
 ## Key Rules & Lessons (`.devteam/lessons.md`)
 - Judge checks raw substrings — never leave forbidden tokens (e.g., `DWMNCRP_DISABLED`) even in comments.
 - `tokenizeTextWithEmotes` in `src/utils/emotes.ts` takes an optional 3rd `platform` arg (`kickAllowed` gate); keep compatible with `src/utils/__tests__/core.test.ts`.
-- Follow two-role worker rules in `AGENTS.md`: edit project files directly, touch only task-required files, run tests/lint, and rewrite `HANDOFF.md` (<=150 lines, terse bullets, no code dumps) before reporting done.
-
-## Current Status
-- Initial `HANDOFF.md` created from repo + `git log -n 10`.
-- Ready for next assigned task in `.devteam/tasks/`.
+- Follow ECC + Rattle protocol (`.devteam/ecc-rattle-protocol.md`) and two-role worker rules (`AGENTS.md`): touch only task-required files, run checks, and rewrite `HANDOFF.md` (<=150 lines, terse bullets, no code dumps).

@@ -1,0 +1,46 @@
+{
+  "checks": [
+    {
+      "name": "router/mod.rs scales I16 frame[0] by 32767.0",
+      "type": "file_contains",
+      "path": "src-tauri/src/router/mod.rs",
+      "contains": "else { mono }) * 32767.0)"
+    },
+    {
+      "name": "mic/mod.rs sets gate_gain = 1.0 when noise gate disabled",
+      "type": "file_contains",
+      "path": "src-tauri/src/mic/mod.rs",
+      "contains": "self.gate_gain = 1.0;"
+    },
+    {
+      "name": "StreamerKit.iss uses {sys}\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "type": "file_contains",
+      "path": "installer/StreamerKit.iss",
+      "contains": "{sys}\\WindowsPowerShell\\v1.0\\powershell.exe"
+    },
+    {
+      "name": "server/mod.rs sets X_FRAME_OPTIONS DENY",
+      "type": "file_contains",
+      "path": "src-tauri/src/server/mod.rs",
+      "contains": "X_FRAME_OPTIONS"
+    },
+    {
+      "name": "VolumeMixerWindow discards pending persists on backup-restored",
+      "type": "file_contains",
+      "path": "src/components/VolumeMixerWindow.tsx",
+      "contains": "discardPendingPersists"
+    },
+    {
+      "name": "Frontend test, lint, and build pass",
+      "type": "exit_zero",
+      "command": "npm.cmd run test && npm.cmd run lint && npm.cmd run build",
+      "timeout": 150
+    },
+    {
+      "name": "Rust unit tests pass",
+      "type": "exit_zero",
+      "command": "cargo +stable-x86_64-pc-windows-gnu test --manifest-path src-tauri/Cargo.toml",
+      "timeout": 420
+    }
+  ]
+}

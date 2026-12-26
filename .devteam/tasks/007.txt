@@ -1,0 +1,43 @@
+ID: 007
+Title: Prevent Stream Audio virtual cable from hijacking Windows Default Input/Output device
+Deliverable: Updated src-tauri/src/router/cable.rs and src-tauri/src/lib.rs (+ unit tests) so 48 kHz cable sync saves/restores Windows Default Render & Capture devices, and Streamer Kit automatically restores the user's real mic if Windows ever promotes Stream Audio (Hi-Fi Cable) to Default Input on boot/wake.
+Allowed write paths:
+- src-tauri/src/router/cable.rs
+- src-tauri/src/lib.rs
+- HANDOFF.md
+Judge: python D:\dev-harness\judge\judge.py 007
+Done means: judge score 100% (all checks + cargo +stable-x86_64-pc-windows-gnu test exit 0)
+
+Requirements (ECC + Rattle):
+1. Pure helper + unit tests in `src-tauri/src/router/cable.rs`:
+   - Add `pub fn is_stream_cable_capture_hijack(device_name: &str) -> bool` that returns `true` ONLY for the Stream Audio / Hi-Fi Cable capture endpoint (case-insensitive match for `"stream audio"`, `"streamer kit"`, `"hi-fi cable"`, `"hifi cable"`, `"vb-audio hi-fi"`), and returns `false` for physical microphones (`"Microphone (3- USB PnP Audio Device)"`, `"Microphone (NVIDIA Broadcast)"`) AND for the AI Mic cable (`"CABLE Output (VB-Audio Virtual Cable)"` — users may intentionally set VB-Cable Output as their default mic!).
+   - Add unit tests in `cable.rs` verifying `is_stream_cable_capture_hijack` returns `true` for `"Stream Audio (VB-Audio Hi-Fi Cable)"`, `"Stream Audio (Streamer Kit)"`, `"Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)"`, and `false` for `"Microphone (3- USB PnP Audio Device)"`, `"CABLE Output (VB-Audio Virtual Cable)"`, and `""`.
+
+2. Save & restore Windows Default Render and Capture endpoints in `src-tauri/src/router/cable.rs`:
+   - In `win_policy`:
+     - Add `set_default_endpoint` to `RawPolicyConfigVtbl` (slot right after `set_property_value`, signature `unsafe extern "system" fn(*mut c_void, *const u16, u32) -> HRESULT`, matching `IPolicyConfig::SetDefaultEndpoint(pwstrId, role)` for roles `0` = eConsole, `1` = eMultimedia, `2` = eCommunications).
+     - Add helper `get_default_endpoint_wide_id(enumerator: &IMMDeviceEnumerator, flow: EDataFlow) -> Option<Vec<u16>>` using `GetDefaultAudioEndpoint(flow, eConsole)` -> `GetId()` -> null-terminated UTF-16 `Vec<u16>` (freeing the PWSTR with `CoTaskMemFree`).
+     - Add helper `restore_default_endpoint(pc: *mut RawPolicyConfig, raw_pc: *mut c_void, wide_id: &[u16])` that calls `set_default_endpoint` for roles `0, 1, 2`.
+   - In `sync_cable_endpoints_48k` (and `rename_endpoints`):
+     - Snapshot `orig_render` (`eRender`) and `orig_capture` (`eCapture`) BEFORE mutating any virtual cable format/properties.
+     - After applying format/property changes, restore `orig_render` (if its friendly name is NOT a stream cable) and `orig_capture` (if `!is_stream_cable_capture_hijack(&name)`).
+
+3. Startup / wake guard against Stream Audio hijacking Windows Default Input (`src-tauri/src/router/cable.rs` + `src-tauri/src/lib.rs`):
+   - Export `pub fn restore_default_capture_if_hijacked(preferred_mic_name: Option<&str>) -> Option<String>` in `cable.rs` (no-op returning `None` on non-Windows).
+   - On Windows: inspect current Default Capture endpoint (`eCapture`, `eConsole`). If `!is_stream_cable_capture_hijack(&current_name)`, return `None` immediately (never touch user's valid default mic!).
+   - If `is_stream_cable_capture_hijack(&current_name)` IS true:
+     - Enumerate active `eCapture` endpoints (`DEVICE_STATE_ACTIVE`).
+     - Pick best restoration target in priority order:
+       1. Exact match for `preferred_mic_name` (if provided and `!is_stream_cable_capture_hijack`)
+       2. `"CABLE Output (VB-Audio Virtual Cable)"` (if AI Mic is using VB-Cable and user wants virtual mic, only if `preferred_mic_name` didn't match; actually prefer a physical mic first if `preferred_mic_name` is empty, then `CABLE Output`, never another stream cable!)
+       3. First active non-stream-cable physical capture endpoint (excluding `is_stream_cable_capture_hijack`).
+     - Call `restore_default_endpoint` for roles `0, 1, 2` and return `Some(restored_name)`.
+   - Call `router::cable::restore_default_capture_if_hijacked(...)` on app startup in `src-tauri/src/lib.rs` (off the main UI thread inside the deferred startup/recovery task, passing `mic.get_profile().selected_input` if non-empty) so even if Windows promotes `Stream Audio` at boot before Streamer Kit starts, Streamer Kit immediately restores the real microphone.
+
+4. Rattle invariants:
+   - Never restore or switch Default Input to another Stream Audio / Hi-Fi Cable endpoint.
+   - Never touch Default Input if it is already a real mic or `CABLE Output (VB-Audio Virtual Cable)`.
+   - Always free `PWSTR` returned by `IMMDevice::GetId()` via `CoTaskMemFree` (zero COM memory leaks).
+   - Keep `ComGuard` declared first so COM interfaces drop before `CoUninitialize`.
+
+After editing, rewrite `HANDOFF.md` (max 150 lines, terse bullets, no code dumps).
