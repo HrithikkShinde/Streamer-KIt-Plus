@@ -2552,7 +2552,185 @@ fn canonical_app_info(proc_name: &str) -> Option<(String, String)> {
     Some((mapped.0.to_string(), mapped.1.to_string()))
 }
 
-#[cfg(not(windows))]
+/// PulseAudio/PipeWire sink-input info for Linux audio routing.
+#[derive(Debug, Clone)]
+pub struct PulseSinkInputInfo {
+    pub index: u32,
+    pub pid: u32,
+    pub binary: String,
+    pub app_name: String,
+    pub corked: bool,
+}
+
+/// Parses `pactl list sink-inputs` output into structured sink input info.
+/// Pure function - no subprocess, no cfg gating. Ignores malformed blocks.
+pub fn parse_pactl_sink_inputs(stdout: &str) -> Vec<PulseSinkInputInfo> {
+    let mut result = Vec::new();
+    let mut current_index: Option<u32> = None;
+    let mut current_pid: Option<u32> = None;
+    let mut current_binary = String::new();
+    let mut current_app_name = String::new();
+    let mut current_corked = false;
+
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        
+        // Start of new sink input block
+        if let Some(rest) = trimmed.strip_prefix("Sink Input #") {
+            // Save previous block if complete
+            if let Some(idx) = current_index {
+                if let Some(pid) = current_pid {
+                    result.push(PulseSinkInputInfo {
+                        index: idx,
+                        pid,
+                        binary: current_binary.clone(),
+                        app_name: current_app_name.clone(),
+                        corked: current_corked,
+                    });
+                }
+            }
+            
+            // Parse new index
+            let idx_str = rest.split_whitespace().next().unwrap_or("");
+            current_index = idx_str.parse::<u32>().ok();
+            current_pid = None;
+            current_binary.clear();
+            current_app_name.clear();
+            current_corked = false;
+        } else if current_index.is_some() {
+            // Parse properties within current block
+            if let Some(rest) = trimmed.strip_prefix("Corked: ") {
+                current_corked = rest.trim() == "yes";
+            } else if let Some(rest) = trimmed.strip_prefix("application.process.id = ") {
+                let pid_str = rest.trim().trim_matches('"');
+                current_pid = pid_str.parse::<u32>().ok();
+            } else if let Some(rest) = trimmed.strip_prefix("application.process.binary = ") {
+                current_binary = rest.trim().trim_matches('"').to_string();
+            } else if let Some(rest) = trimmed.strip_prefix("application.name = ") {
+                current_app_name = rest.trim().trim_matches('"').to_string();
+            }
+        }
+    }
+
+    // Save final block if complete
+    if let Some(idx) = current_index {
+        if let Some(pid) = current_pid {
+            result.push(PulseSinkInputInfo {
+                index: idx,
+                pid,
+                binary: current_binary,
+                app_name: current_app_name,
+                corked: current_corked,
+            });
+        }
+    }
+
+    result
+}
+
+/// Converts a scalar volume (0.0..=1.5) to PulseAudio percentage (0..=150).
+/// Sanitizes non-finite values to 100, clamps to 0.0..=1.5.
+pub fn scalar_to_pactl_pct(vol: f32) -> u32 {
+    if !vol.is_finite() {
+        return 100;
+    }
+    let clamped = vol.clamp(0.0, 1.5);
+    (clamped * 100.0).round() as u32
+}
+
+/// Converts a decibel level (-60.0..=0.0 dB) to PulseAudio percentage (1..=100).
+/// Sanitizes non-finite values to 100, clamps dB to -60.0..=0.0.
+pub fn db_to_pactl_pct(target_db: f32) -> u32 {
+    if !target_db.is_finite() {
+        return 100;
+    }
+    let clamped_db = target_db.clamp(-60.0, 0.0);
+    let linear = 10f32.powf(clamped_db / 20.0);
+    let pct = linear * 100.0;
+    (pct.round().clamp(1.0, 100.0)) as u32
+}
+
+#[cfg(target_os = "linux")]
+fn discover_and_sync_windows_apps(
+    app_key_targets: Option<&HashMap<String, (f32, bool)>>,
+) -> Vec<(u32, String, String, String, bool)> {
+    use std::process::Command;
+
+    let output = Command::new("pactl")
+        .args(["list", "sink-inputs"])
+        .env("LC_ALL", "C")
+        .output();
+
+    let Ok(out) = output else {
+        return vec![];
+    };
+
+    if !out.status.success() {
+        return vec![];
+    }
+
+    let stdout_str = String::from_utf8_lossy(&out.stdout);
+    let sink_inputs = parse_pactl_sink_inputs(&stdout_str);
+    let self_pid = std::process::id();
+
+    let mut result = Vec::new();
+
+    for entry in sink_inputs {
+        if entry.pid == 0 || entry.pid == self_pid {
+            continue;
+        }
+
+        // Choose proc_name: prefer binary, fallback to app_name
+        let proc_name = if !entry.binary.is_empty() {
+            entry.binary.clone()
+        } else if !entry.app_name.is_empty() {
+            entry.app_name.clone()
+        } else {
+            continue; // Skip if both empty
+        };
+
+        // Skip Streamer Kit itself
+        let low_name = proc_name.to_lowercase();
+        if low_name.contains("streamer-kit") || low_name.contains("streamerkit") {
+            continue;
+        }
+
+        // Classify via canonical_app_info; fall back to (proc_name, "aux") when unknown.
+        let (app_key, display_name) = canonical_app_info(&proc_name)
+            .unwrap_or_else(|| (proc_name.clone(), "aux".to_string()));
+
+        // Apply per-app monitor volume / mute when the user assigned this app (strict opt-in).
+        if let Some(targets) = app_key_targets {
+            let matched = targets
+                .get(&app_key)
+                .or_else(|| targets.get(&low_name))
+                .or_else(|| targets.get(&display_name.to_lowercase()))
+                .copied();
+            if let Some((volume, muted)) = matched {
+                let idx_str = entry.index.to_string();
+                let pct = scalar_to_pactl_pct(volume);
+                let _ = Command::new("pactl")
+                    .args(["set-sink-input-volume", &idx_str, &format!("{pct}%")])
+                    .env("LC_ALL", "C")
+                    .output();
+
+                let mute_val = if muted { "1" } else { "0" };
+                let _ = Command::new("pactl")
+                    .args(["set-sink-input-mute", &idx_str, mute_val])
+                    .env("LC_ALL", "C")
+                    .output();
+            }
+        }
+
+        // Return (pid, proc_name, display_name, strip_id, has_audio_session)
+        // strip_id is empty for Linux (not using Windows strips)
+        result.push((entry.pid, proc_name, display_name, String::new(), !entry.corked));
+    }
+
+    result
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn discover_and_sync_windows_apps(
     _app_key_targets: Option<&HashMap<String, (f32, bool)>>,
 ) -> Vec<(u32, String, String, String, bool)> {
@@ -2648,7 +2826,69 @@ fn apply_windows_session_volumes(
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn apply_windows_session_volumes(
+    targets: &HashMap<u32, (f32, bool)>,
+    app_key_targets: &HashMap<String, (f32, bool)>,
+) {
+    let output = std::process::Command::new("pactl")
+        .env("LC_ALL", "C")
+        .args(["list", "sink-inputs"])
+        .output();
+    
+    let Ok(out) = output else {
+        return;
+    };
+    
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let entries = parse_pactl_sink_inputs(&stdout);
+    
+    for entry in entries {
+        let mut vol = None;
+        let mut muted = None;
+        
+        if let Some(&(v, m)) = targets.get(&entry.pid) {
+            vol = Some(v);
+            muted = Some(m);
+        } else {
+            let binary_lower = entry.binary.to_lowercase();
+            let app_name_lower = entry.app_name.to_lowercase();
+            
+            if let Some(&(v, m)) = app_key_targets.get(&binary_lower) {
+                vol = Some(v);
+                muted = Some(m);
+            } else if let Some(&(v, m)) = app_key_targets.get(&app_name_lower) {
+                vol = Some(v);
+                muted = Some(m);
+            }
+        }
+        
+        if let (Some(v), Some(m)) = (vol, muted) {
+            let pct = scalar_to_pactl_pct(v);
+            
+            let _ = std::process::Command::new("pactl")
+                .env("LC_ALL", "C")
+                .args([
+                    "set-sink-input-volume",
+                    &entry.index.to_string(),
+                    &format!("{pct}%"),
+                ])
+                .output();
+            
+            let mute_val = if m { "1" } else { "0" };
+            let _ = std::process::Command::new("pactl")
+                .env("LC_ALL", "C")
+                .args([
+                    "set-sink-input-mute",
+                    &entry.index.to_string(),
+                    mute_val,
+                ])
+                .output();
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn apply_windows_session_volumes(
     _targets: &HashMap<u32, (f32, bool)>,
     _app_key_targets: &HashMap<String, (f32, bool)>,
@@ -2732,7 +2972,47 @@ fn read_default_render_endpoint_info(fallback_name: &str) -> IemEndpointInfo {
     info
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn read_default_render_endpoint_info(fallback_name: &str) -> IemEndpointInfo {
+    let device_name = std::process::Command::new("pactl")
+        .env("LC_ALL", "C")
+        .args(["get-default-sink"])
+        .output()
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback_name.to_string());
+
+    let pct = std::process::Command::new("pactl")
+        .env("LC_ALL", "C")
+        .args(["get-sink-volume", &device_name])
+        .output()
+        .ok()
+        .map(|out| {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            crate::settings::parse_pactl_volume_pct(&stdout).unwrap_or(100)
+        })
+        .unwrap_or(100);
+
+    let scalar = (pct as f32 / 100.0).clamp(0.0, 1.5);
+    let current_db = if scalar > 0.0001 {
+        (20.0 * scalar.log10()).clamp(-60.0, 0.0)
+    } else {
+        -60.0
+    };
+
+    IemEndpointInfo {
+        device_name,
+        hardware_volume_supported: true,
+        min_db: -60.0,
+        max_db: 0.0,
+        current_db,
+        current_scalar_pct: pct.min(100),
+        saved_normal_db: None,
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn read_default_render_endpoint_info(fallback_name: &str) -> IemEndpointInfo {
     IemEndpointInfo {
         device_name: fallback_name.to_string(),
@@ -2785,7 +3065,27 @@ fn set_default_render_endpoint_db(target_db: f32) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn set_default_render_endpoint_db(target_db: f32) -> Result<(), String> {
+    let pct = db_to_pactl_pct(target_db);
+    
+    let output = std::process::Command::new("pactl")
+        .env("LC_ALL", "C")
+        .args(["set-sink-volume", "@DEFAULT_SINK@", &format!("{pct}%")])
+        .output()
+        .map_err(|e| format!("Failed to execute pactl set-sink-volume: {e}"))?;
+    
+    if !output.status.success() {
+        return Err(format!(
+            "pactl set-sink-volume exited with status {}",
+            output.status
+        ));
+    }
+    
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn set_default_render_endpoint_db(_target_db: f32) -> Result<(), String> {
     Ok(())
 }
@@ -2951,6 +3251,71 @@ mod tests {
         assert!((out[3].stream_volume - 0.65).abs() < 1e-6);
         assert!(out[3].monitor_volume.is_finite());
         assert_eq!(out[1].id, "voice");
+    }
+
+    #[test]
+    fn parse_pactl_sink_inputs_extracts_multiple_apps_and_skips_garbage() {
+        let pactl_output = r#"
+Sink Input #42
+    application.process.id = "1234"
+    application.process.binary = "/usr/bin/discord"
+    application.name = "Discord"
+    Corked: no
+Sink Input #43
+    application.process.id = "5678"
+    application.process.binary = "/usr/bin/firefox"
+    application.name = "Firefox"
+    Corked: no
+Sink Input #garbage_line
+    This is not valid
+"#;
+        
+        let entries = parse_pactl_sink_inputs(pactl_output);
+        
+        assert_eq!(entries.len(), 2);
+        
+        let discord = entries.iter().find(|e| e.binary.contains("discord")).unwrap();
+        assert_eq!(discord.index, 42);
+        assert_eq!(discord.pid, 1234);
+        assert_eq!(discord.app_name, "Discord");
+        assert!(discord.binary.contains("/usr/bin/discord"));
+        assert!(!discord.corked);
+        
+        let firefox = entries.iter().find(|e| e.binary.contains("firefox")).unwrap();
+        assert_eq!(firefox.index, 43);
+        assert_eq!(firefox.pid, 5678);
+        assert_eq!(firefox.app_name, "Firefox");
+        assert!(firefox.binary.contains("/usr/bin/firefox"));
+        assert!(!firefox.corked);
+    }
+
+    #[test]
+    fn pactl_volume_and_db_conversions_clamp_and_sanitize_non_finite() {
+        // scalar_to_pactl_pct: non-finite -> 100, clamps 0.0..=1.5
+        assert_eq!(scalar_to_pactl_pct(0.0), 0);
+        assert_eq!(scalar_to_pactl_pct(1.0), 100);
+        assert_eq!(scalar_to_pactl_pct(1.5), 150);
+        assert_eq!(scalar_to_pactl_pct(2.0), 150); // clamped to 1.5
+        assert_eq!(scalar_to_pactl_pct(-0.5), 0); // clamped to 0.0
+        assert_eq!(scalar_to_pactl_pct(f32::NAN), 100); // non-finite -> 100
+        assert_eq!(scalar_to_pactl_pct(f32::INFINITY), 100); // non-finite -> 100
+        
+        // db_to_pactl_pct: non-finite -> 100, clamps -60.0..=0.0 dB, returns 1..=100
+        let db_0 = db_to_pactl_pct(0.0);
+        assert_eq!(db_0, 100); // 0 dB = 100%
+        
+        let db_minus60 = db_to_pactl_pct(-60.0);
+        assert!(db_minus60 >= 1 && db_minus60 <= 100); // very quiet
+        
+        let db_nan = db_to_pactl_pct(f32::NAN);
+        assert_eq!(db_nan, 100); // non-finite -> 100
+        
+        let db_inf = db_to_pactl_pct(f32::INFINITY);
+        assert_eq!(db_inf, 100); // non-finite -> 100
+        
+        // Clamping: dB below -60 or above 0 are clamped
+        let db_minus90 = db_to_pactl_pct(-90.0);
+        assert!(db_minus90 >= 1 && db_minus90 <= 100); // clamped to -60 dB range
     }
 }
 

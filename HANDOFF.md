@@ -26,6 +26,9 @@ Ship one unified **Streamer Kit** codebase natively on **Windows (`.exe`) + Linu
   - `router/cable.rs` — pure helpers `sanitize_pulse_node_name`, `parse_pactl_short_names`; Linux `run_bundled_driver_provisioner` (provisions `streamer_kit_mic_sink` + `streamer_kit_stream_mix` sinks and `streamer_kit_mic` remap source at 48 kHz stereo via `module-null-sink` / `module-remap-source`), Linux `ensure_virtual_cable_matched_48k` / `repair_virtual_cable_sync` (48 kHz format sync on our virtual nodes), Linux `open_windows_sound_panel` (opens `pactl`-managed sound settings). All via `Command::new("pactl")` + `LC_ALL=C`, discrete args only, zero `sh -c`, zero `unwrap()` on subprocess output. `#[cfg(not(any(windows, linux)))]` fallbacks preserved.
   - `settings/mod.rs` — pure `parse_pactl_volume_pct` (first `%` token, clamped `0..=150`); Linux `get_or_set_physical_mic_volume(preferred, pct, allow_unmute)` picks a physical (non-monitor, non-virtual) source, clamps target to `0..=100`, sets via `set-source-volume`, reads back. Non-Windows/non-Linux stub returns `None`.
   - Zero `#[cfg(windows)]` lines changed; no new Cargo crates. Verified: **45/45 Rust tests**, **26/26 Vitest**, **ESLint clean**, **Vite build green**.
+- **Task `010` (Linux Audio Router):**
+  - `router/mod.rs` — Linux `apply_windows_session_volumes` (parses `pactl list sink-inputs`, matches by PID or lowercase binary/app name, sets volume/mute via `set-sink-input-volume` / `set-sink-input-mute`), Linux `read_default_render_endpoint_info` (queries `pactl get-default-sink` + `get-sink-volume`, computes dB from scalar), Linux `set_default_render_endpoint_db` (converts dB to pct via `db_to_pactl_pct`, sets `@DEFAULT_SINK@` volume). Fallback gates changed to `#[cfg(not(any(windows, target_os = "linux")))]`. Added 2 unit tests for `parse_pactl_sink_inputs` and volume/DB conversion edge cases.
+  - Verified: **47/47 Rust tests**, **26/26 Vitest**, **ESLint clean**, **Vite build green**.
 
 ## Open Questions / Risks
 - `src-tauri/Cargo.lock`, `package-lock.json`, `src-tauri/gen/schemas/linux-schema.json` are currently untracked (intentionally left out of the task commit scope).
@@ -33,4 +36,4 @@ Ship one unified **Streamer Kit** codebase natively on **Windows (`.exe`) + Linu
 - Task `010` should wire the provisioner into first-run setup UX and re-check PipeWire `pactl` compat (module load arguments differ slightly between PulseAudio and PipeWire-pactl).
 
 ## Next Step
-- Execute **Task `010`** (`.devteam/tasks/010.txt`) via Linux `dev-harness` (`delegate.sh 010`): router integration — make the Linux virtual mic/stream-mix selectable as audio endpoints end-to-end and gate provisioner behind first-run.
+- Tasks `001`–`010` complete. Next: wire provisioner into first-run setup UX, re-check PipeWire `pactl` compat (module load arguments differ between PulseAudio and PipeWire-pactl), implement Task `011` (OBS Window/Game Capture guidance + OBS Browser Source for Wayland).

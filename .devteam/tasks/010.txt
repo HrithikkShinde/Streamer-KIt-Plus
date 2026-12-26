@@ -1,0 +1,45 @@
+ID: 010
+Title: Finish Linux Audio Router (ONLY edit lines 2825–3163 of src-tauri/src/router/mod.rs)
+Deliverable: Implement the remaining 3 Linux `#[cfg(target_os = "linux")]` functions (`apply_windows_session_volumes`, `read_default_render_endpoint_info`, `set_default_render_endpoint_db`) + 2 unit tests in `src-tauri/src/router/mod.rs`.
+Allowed write paths:
+- src-tauri/src/router/mod.rs
+- HANDOFF.md
+Done means: `~/.cargo/bin/cargo test --offline --manifest-path src-tauri/Cargo.toml`, `npm run test`, `npm run lint`, and `npm run build` all exit 0.
+
+STRICT SPEED RULE (avoid timeout):
+- DO NOT read lines 1–2820 of `router/mod.rs` or any other source file. All types & helpers you need are listed right below.
+- `PulseSinkInputInfo`, `parse_pactl_sink_inputs`, `scalar_to_pactl_pct`, `db_to_pactl_pct`, and Linux `discover_and_sync_windows_apps` are ALREADY implemented and passing 45/45 tests. Leave them untouched.
+- Exact `IemEndpointInfo` fields:
+  `pub struct IemEndpointInfo { pub device_name: String, pub hardware_volume_supported: bool, pub min_db: f32, pub max_db: f32, pub current_db: f32, pub current_scalar_pct: u32, pub saved_normal_db: Option<f32> }`
+- Exact existing volume parser: `crate::settings::parse_pactl_volume_pct(stdout: &str) -> Option<u32>`.
+
+Only make these 4 edits in `src-tauri/src/router/mod.rs` (read ONLY lines 2825–3163):
+1. At line ~2829 (`#[cfg(not(windows))] fn apply_windows_session_volumes`):
+   - Add `#[cfg(target_os = "linux")] fn apply_windows_session_volumes(targets: &HashMap<u32, (f32, bool)>, app_key_targets: &HashMap<String, (f32, bool)>)`:
+     - Run `std::process::Command::new("pactl").env("LC_ALL", "C").args(["list", "sink-inputs"])`, parse with `parse_pactl_sink_inputs`.
+     - For each entry: match `targets.get(&entry.pid)`, else match `app_key_targets` by lowercase `binary` or `app_name`.
+     - If matched `(vol, muted)`: run `pactl set-sink-input-volume <index> <pct>%` (using `scalar_to_pactl_pct(*vol)`) and `pactl set-sink-input-mute <index> 1|0`.
+   - Change the fallback gate to `#[cfg(not(any(windows, target_os = "linux")))]`.
+
+2. At line ~2913 (`#[cfg(not(windows))] fn read_default_render_endpoint_info`):
+   - Add `#[cfg(target_os = "linux")] fn read_default_render_endpoint_info(fallback_name: &str) -> IemEndpointInfo`:
+     - Query `pactl get-default-sink` (use trimmed stdout if non-empty, else `fallback_name`).
+     - Query `pactl get-sink-volume <sink>` and parse with `crate::settings::parse_pactl_volume_pct(&stdout)` (default 100).
+     - Compute `scalar = (pct as f32 / 100.0).clamp(0.0, 1.5)` and `current_db = if scalar > 0.0001 { (20.0 * scalar.log10()).clamp(-60.0, 0.0) } else { -60.0 }`.
+     - Return `IemEndpointInfo { device_name, hardware_volume_supported: true, min_db: -60.0, max_db: 0.0, current_db, current_scalar_pct: pct.min(100), saved_normal_db: None }`.
+   - Change the fallback gate to `#[cfg(not(any(windows, target_os = "linux")))]`.
+
+3. At line ~2966 (`#[cfg(not(windows))] fn set_default_render_endpoint_db`):
+   - Add `#[cfg(target_os = "linux")] fn set_default_render_endpoint_db(target_db: f32) -> Result<(), String>`:
+     - Compute `pct = db_to_pactl_pct(target_db)`.
+     - Run `std::process::Command::new("pactl").env("LC_ALL", "C").args(["set-sink-volume", "@DEFAULT_SINK@", &format!("{pct}%")])`.
+     - Return `Ok(())` on success, `Err(...)` otherwise.
+   - Change the fallback gate to `#[cfg(not(any(windows, target_os = "linux")))]`.
+
+4. At the end of `#[cfg(test)] mod tests`, add 2 unit tests:
+   - `parse_pactl_sink_inputs_extracts_multiple_apps_and_skips_garbage`
+   - `pactl_volume_and_db_conversions_clamp_and_sanitize_non_finite`
+
+Immediately run:
+`~/.cargo/bin/cargo test --offline --manifest-path src-tauri/Cargo.toml && npm run test && npm run lint && npm run build`
+Then rewrite `HANDOFF.md` (max 150 lines) and exit.

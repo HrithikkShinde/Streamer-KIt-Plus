@@ -10,3 +10,8 @@
 - Status: DONE
 - Files: `.cargo/config.toml`, `src-tauri/Cargo.toml`, `src-tauri/src/mic/mod.rs`, `src-tauri/src/settings/mod.rs`, `src-tauri/src/media/mod.rs`
 - Verification: `cargo test --offline --manifest-path src-tauri/Cargo.toml` (42/42 passed), `npm run test` (26/26 passed), `npm run lint` (0 errors), `npm run build` (clean).
+
+## 2026-12-27 — Task 009 (Universal Linux Virtual Mic & Hardware Mic Gain Guard)
+- Status: DONE (commit `15bb3e9`)
+- Files: `src-tauri/src/router/cable.rs`, `src-tauri/src/settings/mod.rs`, `HANDOFF.md`
+- Verification: `cargo test --offline --manifest-path src-tauri/Cargo.toml` (45/45 passed), `npm run test` (26/26 passed), `npm run lint` (0 errors), `npm run build` (clean).
