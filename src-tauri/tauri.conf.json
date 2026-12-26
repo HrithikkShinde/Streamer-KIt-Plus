@@ -47,6 +47,20 @@
     }
   },
   "bundle": {
-    "active": false
+    "active": true,
+    "targets": ["deb", "appimage", "rpm"],
+    "category": "AudioVideo",
+    "shortDescription": "All-in-one streamer AI mic filter, audio router, chat HUD, and OBS overlays",
+    "icon": ["icons/icon.png"],
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libayatana-appindicator3-1",
+          "libdbus-1-3",
+          "pulseaudio-utils"
+        ]
+      }
+    }
   }
 }
