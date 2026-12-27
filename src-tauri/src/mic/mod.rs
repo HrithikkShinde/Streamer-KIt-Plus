@@ -1,4 +1,7 @@
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+#[cfg(not(target_os = "linux"))]
+use cpal::traits::StreamTrait;
+use cpal::traits::{DeviceTrait, HostTrait};
+#[cfg(not(target_os = "linux"))]
 use cpal::SampleFormat;
 use deep_filter_rt::tract::{DfParams, DfTract, RuntimeParams};
 use hush_vani::{Hush, HushStream};
@@ -1864,6 +1867,7 @@ fn trim_stale_input_backlog(
 
 /// Click-free underrun handler for WASAPI output callbacks:
 /// smoothly decays toward 0 on emergency OS stalls and crossfades back in over 32 samples (~0.66 ms).
+#[cfg(any(not(target_os = "linux"), test))]
 struct OutputUnderrunGuard {
     last_s: f32,
     in_underrun: bool,
@@ -1871,6 +1875,7 @@ struct OutputUnderrunGuard {
     fade_start: f32,
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 impl OutputUnderrunGuard {
     fn new() -> Self {
         Self {
@@ -2553,6 +2558,67 @@ impl MicEngine {
         let err_stop_tx = tx.clone();
 
         let join_handle = std::thread::spawn(move || {
+            #[cfg(target_os = "linux")]
+            {
+                let mut pa_mon = match pulse_simple::PulseSimpleStream::open_playback(
+                    None,
+                    48_000,
+                    2,
+                    (FRAME_SIZE * 2) as u32,
+                ) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                        return;
+                    }
+                };
+                monitoring_flag.store(true, Ordering::SeqCst);
+                let _ = ready_tx.send(Ok(()));
+
+                let mut mono_buf = [0.0_f32; FRAME_SIZE];
+                let mut stereo_buf = [0.0_f32; FRAME_SIZE * 2];
+                while rx.try_recv().is_err() {
+                    if gen_arc.load(Ordering::SeqCst) != my_gen {
+                        break;
+                    }
+                    let mut got = 0usize;
+                    if let Ok(mut q) = ring_cb.lock() {
+                        while got < FRAME_SIZE {
+                            if let Some(s) = q.pop_front() {
+                                mono_buf[got] = s;
+                                got += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    if got == 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(4));
+                        continue;
+                    }
+                    for i in got..FRAME_SIZE {
+                        mono_buf[i] = 0.0;
+                    }
+                    for i in 0..FRAME_SIZE {
+                        let s = mono_buf[i];
+                        stereo_buf[i * 2] = s;
+                        stereo_buf[i * 2 + 1] = s;
+                    }
+                    if pa_mon.write_f32(&stereo_buf).is_err() {
+                        let _ = err_stop_tx.send(());
+                        break;
+                    }
+                }
+                drop(pa_mon);
+                let _ = &pull_cb;
+                if gen_arc.load(Ordering::SeqCst) == my_gen {
+                    monitoring_flag.store(false, Ordering::SeqCst);
+                }
+                return;
+            }
+
+            #[cfg(not(target_os = "linux"))]
+            {
             let host = cpal::default_host();
             let Some(out_dev) = host.default_output_device() else {
                 let _ = ready_tx.send(Err("No default speakers/headphones found".into()));
@@ -2721,6 +2787,7 @@ impl MicEngine {
             drop(stream);
             if gen_arc.load(Ordering::SeqCst) == my_gen {
                 monitoring_flag.store(false, Ordering::SeqCst);
+            }
             }
         });
 
