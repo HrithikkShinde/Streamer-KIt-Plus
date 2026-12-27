@@ -184,7 +184,11 @@ pub fn is_linux_installer_filename(name: &str) -> bool {
         return false;
     }
     let low = n.to_ascii_lowercase();
-    if !(low.starts_with("streamer-kit") || low.starts_with("streamerkit")) {
+    if !(low.starts_with("streamer-kit")
+        || low.starts_with("streamerkit")
+        || low.starts_with("streamer.kit")
+        || low.starts_with("streamer_kit"))
+    {
         return false;
     }
     low.ends_with(".appimage") || low.ends_with(".deb") || low.ends_with(".rpm")
@@ -209,16 +213,35 @@ pub fn is_valid_installer_filename(name: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+pub fn pick_linux_asset_index_with_order(names: &[&str], exts: &[&str]) -> Option<usize> {
+    for ext in exts {
+        if let Some(idx) = names
+            .iter()
+            .position(|n| is_linux_installer_filename(n) && n.to_ascii_lowercase().ends_with(ext))
+        {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn detect_linux_preferred_exts() -> [&'static str; 3] {
+    if std::env::var_os("APPIMAGE").is_some() {
+        return [".appimage", ".deb", ".rpm"];
+    }
+    if std::path::Path::new("/usr/bin/dpkg").exists() {
+        return [".deb", ".appimage", ".rpm"];
+    }
+    if std::path::Path::new("/usr/bin/rpm").exists() {
+        return [".rpm", ".appimage", ".deb"];
+    }
+    [".appimage", ".deb", ".rpm"]
+}
+
 pub fn pick_platform_asset_index(names: &[&str], is_linux: bool) -> Option<usize> {
     if is_linux {
-        for ext in [".appimage", ".deb", ".rpm"] {
-            if let Some(idx) = names.iter().position(|n| {
-                is_linux_installer_filename(n) && n.to_ascii_lowercase().ends_with(ext)
-            }) {
-                return Some(idx);
-            }
-        }
-        None
+        pick_linux_asset_index_with_order(names, &[".appimage", ".deb", ".rpm"])
     } else {
         names
             .iter()
@@ -419,7 +442,10 @@ fn prune_stale_installers(update_dir: &std::path::Path) {
                     && (low.ends_with(".exe") || low.ends_with(".exe.part"))
                 {
                     let _ = std::fs::remove_file(&path);
-                } else if (low.starts_with("streamer-kit") || low.starts_with("streamerkit"))
+                } else if (low.starts_with("streamer-kit")
+                    || low.starts_with("streamerkit")
+                    || low.starts_with("streamer.kit")
+                    || low.starts_with("streamer_kit"))
                     && (low.ends_with(".appimage")
                         || low.ends_with(".deb")
                         || low.ends_with(".rpm")
@@ -472,8 +498,12 @@ pub async fn check_github_releases() -> Result<UpdateCheckResult, String> {
             .filter(|a| is_trusted_release_download_url(&a.browser_download_url))
             .collect();
         let asset_names: Vec<&str> = trusted_assets.iter().map(|a| a.name.as_str()).collect();
-        let Some(asset_idx) = pick_platform_asset_index(&asset_names, cfg!(target_os = "linux"))
-        else {
+        #[cfg(target_os = "linux")]
+        let asset_idx_opt =
+            pick_linux_asset_index_with_order(&asset_names, &detect_linux_preferred_exts());
+        #[cfg(not(target_os = "linux"))]
+        let asset_idx_opt = pick_platform_asset_index(&asset_names, false);
+        let Some(asset_idx) = asset_idx_opt else {
             continue;
         };
         let asset = trusted_assets[asset_idx];
@@ -774,19 +804,127 @@ pub async fn download_and_launch_installer(
 
     #[cfg(target_os = "linux")]
     {
-        if final_path
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .ends_with(".appimage")
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(
-                &final_path,
-                std::fs::Permissions::from_mode(0o755),
-            );
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let lower_name = final_path.to_string_lossy().to_ascii_lowercase();
+        if lower_name.ends_with(".appimage") {
+            let _ = std::fs::set_permissions(&final_path, std::fs::Permissions::from_mode(0o755));
+            // If currently running inside an AppImage, atomically replace it in-place and relaunch.
+            if let Ok(cur_appimage) = std::env::var("APPIMAGE") {
+                let cur_path = PathBuf::from(cur_appimage.trim());
+                if cur_path.is_file() {
+                    if let Some(parent) = cur_path.parent() {
+                        let staged = parent.join(format!(
+                            ".streamer-kit-update-{}.AppImage",
+                            std::process::id()
+                        ));
+                        if std::fs::copy(&final_path, &staged).is_ok() {
+                            let _ = std::fs::set_permissions(
+                                &staged,
+                                std::fs::Permissions::from_mode(0o755),
+                            );
+                            if std::fs::rename(&staged, &cur_path).is_ok() {
+                                let _ = Command::new(&cur_path).spawn();
+                                std::thread::spawn(|| {
+                                    std::thread::sleep(std::time::Duration::from_millis(350));
+                                    std::process::exit(0);
+                                });
+                                return Ok(format!(
+                                    "Updated AppImage to {tag_name} — relaunching Streamer Kit..."
+                                ));
+                            } else {
+                                let _ = std::fs::remove_file(&staged);
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = Command::new(&final_path).spawn();
+            return Ok(format!(
+                "Downloaded and launched {tag_name} from {}.",
+                final_path.display()
+            ));
         }
+
+        if lower_name.ends_with(".deb") {
+            let pkg_path = final_path.clone();
+            let status = tokio::task::spawn_blocking(move || {
+                Command::new("pkexec")
+                    .args(["apt-get", "install", "-y", "--reinstall"])
+                    .arg(&pkg_path)
+                    .status()
+            })
+            .await
+            .map_err(|e| format!("Failed to join Linux updater task: {e}"))?;
+
+            match status {
+                Ok(s) if s.success() => {
+                    let _ = Command::new("/usr/bin/streamer-kit").spawn();
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(400));
+                        std::process::exit(0);
+                    });
+                    return Ok(format!(
+                        "Installed {tag_name} — relaunching Streamer Kit..."
+                    ));
+                }
+                Ok(_) => {
+                    return Err(format!(
+                        "Update cancelled or admin authentication declined. Package saved at {}.",
+                        final_path.display()
+                    ));
+                }
+                Err(_) => {
+                    return Ok(format!(
+                        "Downloaded {tag_name} to {}. Install it via Software Center or: sudo apt install -y \"{}\"",
+                        final_path.display(),
+                        final_path.display()
+                    ));
+                }
+            }
+        }
+
+        if lower_name.ends_with(".rpm") {
+            let pkg_path = final_path.clone();
+            let status = tokio::task::spawn_blocking(move || {
+                Command::new("pkexec")
+                    .args(["dnf", "install", "-y"])
+                    .arg(&pkg_path)
+                    .status()
+            })
+            .await
+            .map_err(|e| format!("Failed to join Linux updater task: {e}"))?;
+
+            match status {
+                Ok(s) if s.success() => {
+                    let _ = Command::new("/usr/bin/streamer-kit").spawn();
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(400));
+                        std::process::exit(0);
+                    });
+                    return Ok(format!(
+                        "Installed {tag_name} — relaunching Streamer Kit..."
+                    ));
+                }
+                Ok(_) => {
+                    return Err(format!(
+                        "Update cancelled or admin authentication declined. Package saved at {}.",
+                        final_path.display()
+                    ));
+                }
+                Err(_) => {
+                    return Ok(format!(
+                        "Downloaded {tag_name} to {}. Install via: sudo dnf install -y \"{}\"",
+                        final_path.display(),
+                        final_path.display()
+                    ));
+                }
+            }
+        }
+
         Ok(format!(
-            "Downloaded Linux update to {}. Launch the AppImage or install the package to complete the update.",
+            "Downloaded Linux update to {}.",
             final_path.display()
         ))
     }
@@ -882,6 +1020,24 @@ mod tests {
 
         assert_eq!(pick_platform_asset_index(&[], true), None);
         assert_eq!(pick_platform_asset_index(&["evil.exe"], false), None);
+
+        // GitHub Releases converts "Streamer Kit_0.1.38_amd64.deb" spaces to dots.
+        let tauri_dotted = [
+            "Streamer.Kit_0.1.38_amd64.AppImage",
+            "Streamer.Kit_0.1.38_amd64.deb",
+            "Streamer.Kit-0.1.38-1.x86_64.rpm",
+        ];
+        assert!(is_linux_installer_filename(tauri_dotted[0]));
+        assert!(is_linux_installer_filename(tauri_dotted[1]));
+        assert!(is_linux_installer_filename(tauri_dotted[2]));
+        assert_eq!(
+            pick_linux_asset_index_with_order(&tauri_dotted, &[".deb", ".appimage", ".rpm"]),
+            Some(1)
+        );
+        assert_eq!(
+            pick_linux_asset_index_with_order(&tauri_dotted, &[".rpm", ".appimage", ".deb"]),
+            Some(2)
+        );
     }
 
     #[test]

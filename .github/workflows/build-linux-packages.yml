@@ -62,6 +62,16 @@ jobs:
       - name: Rust tests
         run: cargo test --lib --manifest-path src-tauri/Cargo.toml
 
+      - name: Stamp CI package version into tauri.conf.json
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "src-tauri/tauri.conf.json";
+            const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+            cfg.version = "0.1.${{ github.run_number }}";
+            fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n");
+          '
+
       - name: Build Linux packages
         env:
           STREAMER_KIT_APP_VERSION: 0.1.${{ github.run_number }}
