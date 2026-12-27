@@ -933,6 +933,8 @@ impl MicDspProcessor {
         // 1st-order RC split @ 1.35 kHz guarantees `low + hi == x` with ZERO Butterworth crossover chirp,
         // while catching BOTH mechanical switch bottom-out clack (1.35-2.8kHz) AND upstroke clicks (>2.8kHz)!
         let mut declicked_buf = [0.0_f32; FRAME_SIZE];
+        let mut low_sq = 0.0_f32;
+        let mut hi_sq = 0.0_f32;
         let shock_alpha = 1.0 - (-2.0 * PI * 120.0 / DSP_SAMPLE_RATE).exp();
         let click_alpha = 1.0 - (-2.0 * PI * 1350.0 / DSP_SAMPLE_RATE).exp();
 
@@ -972,6 +974,8 @@ impl MicDspProcessor {
             self.click_lp_state += click_alpha * (s_deshocked - self.click_lp_state);
             let low = self.click_lp_state;
             let hi = s_deshocked - low;
+            low_sq += low * low;
+            hi_sq += hi * hi;
             let hi_abs = hi.abs();
 
             let fast_c = if hi_abs > self.click_fast_env { 0.09 } else { 0.012 };
@@ -995,6 +999,8 @@ impl MicDspProcessor {
             declicked_buf[i] = s_clean;
             self.df_in[[0, i]] = s_clean;
         }
+        let low_rms = (low_sq / FRAME_SIZE as f32).sqrt();
+        let hi_rms = (hi_sq / FRAME_SIZE as f32).sqrt();
 
         // --- STAGE 1A: RNNoise VAD + Hush AVX2 Background-Speaker & Room Suppressor (0-6.4 kHz) ---
         // Suppresses kitchen noise, distant speakers, and clicks IN THE FREQUENCY DOMAIN so your
@@ -1159,7 +1165,27 @@ impl MicDspProcessor {
             df_lsnr_cur,
         );
 
-        if strong_close_voice_start || continuing_own_speech || scream_active {
+        // --- Chew & Breath Onset Rejection Guard (Voice Gate) ---
+        // Blocks close-mic chewing/crunching and soft breathing from OPENING the gate
+        // from silence, while never touching already-open speech or loud screams.
+        let adaptive_start_db = if cfg.noise_gate.auto_enabled {
+            (post_floor_db + 10.0).clamp(-50.0, -38.0)
+        } else {
+            cfg.noise_gate.threshold_db.clamp(-65.0, -20.0)
+        };
+        let reject_chew_breath = cfg.noise_gate.speech_only
+            && is_chew_or_breath_onset(
+                self.hysteresis_open,
+                low_rms,
+                hi_rms,
+                frame_rms_db,
+                adaptive_start_db,
+                onset_vad,
+                onset_prim,
+            );
+        let allow_voice_start = strong_close_voice_start && !reject_chew_breath;
+
+        if allow_voice_start || continuing_own_speech || scream_active {
             self.hysteresis_open = true;
             self.speech_hold_frames = SPEECH_HOLD_FRAMES;
         } else if self.speech_hold_frames > 0 {
@@ -1561,6 +1587,32 @@ fn update_scream_guard(
     let coeff = if target > *blend { 0.35 } else { 0.12 };
     *blend = (*blend + coeff * (target - *blend)).clamp(0.0, 0.85);
     scream_active
+}
+
+/// Rejects unvoiced mouth crunches/chewing (high-frequency >1.35 kHz energy dominating
+/// low-mid vocal energy without high AI voice confidence) and soft near-threshold breaths
+/// ONLY when opening the Voice Gate from silence (`!hysteresis_open`).
+/// Never suppresses an already-open gate or high-confidence speech.
+fn is_chew_or_breath_onset(
+    hysteresis_open: bool,
+    low_rms: f32,
+    hi_rms: f32,
+    frame_rms_db: f32,
+    adaptive_start_db: f32,
+    onset_vad: f32,
+    onset_prim: f32,
+) -> bool {
+    if hysteresis_open {
+        return false;
+    }
+    // 1. Chewing / crunching / lip smacks: high-frequency transient dominates low-mid voice
+    //    and neither AI classifier has strong speech confidence.
+    let is_unvoiced_crunch =
+        hi_rms > low_rms * 1.45 && onset_vad < 0.78 && onset_prim < 0.72;
+    // 2. Soft nose/mouth breathing: hovers near threshold with weak AI speech confidence.
+    let is_soft_breath =
+        frame_rms_db < (adaptive_start_db + 3.0) && onset_vad < 0.70 && onset_prim < 0.62;
+    is_unvoiced_crunch || is_soft_breath
 }
 
 /// Evaluates per-frame close-mic voice onset and continuation with zero-latency AI lookahead.
@@ -5073,6 +5125,36 @@ mod dsp_probe {
         assert!(
             !hold_quiet,
             "Quiet room tail must still drop promptly (no lingering on reverb)"
+        );
+    }
+
+    #[test]
+    fn chew_and_breath_guard_blocks_crunches_and_breaths_without_blocking_speech() {
+        let adaptive_start_db = -40.0;
+
+        // 1. Close-mic chewing/crunching: high-frequency transient dominates low-mid voice
+        //    energy with weak AI speech confidence -> BLOCKED from opening from silence.
+        assert!(
+            is_chew_or_breath_onset(false, 0.004, 0.012, -24.0, adaptive_start_db, 0.45, 0.40),
+            "High-frequency crunches must not open the Voice Gate from silence"
+        );
+
+        // 2. Soft near-threshold nose/mouth breathing -> BLOCKED.
+        assert!(
+            is_chew_or_breath_onset(false, 0.02, 0.025, -39.0, adaptive_start_db, 0.50, 0.45),
+            "Soft breathing near the threshold must not open the Voice Gate"
+        );
+
+        // 3. Real voiced speech (low-mid dominant, strong AI confidence) -> OPENS immediately.
+        assert!(
+            !is_chew_or_breath_onset(false, 0.05, 0.02, -24.0, adaptive_start_db, 0.85, 0.80),
+            "Real close-mic speech must open the Voice Gate without delay"
+        );
+
+        // 4. Already-open gate is NEVER suppressed mid-sentence, even on crunch-like frames.
+        assert!(
+            !is_chew_or_breath_onset(true, 0.004, 0.012, -24.0, adaptive_start_db, 0.45, 0.40),
+            "An already-open Voice Gate must never be cut off"
         );
     }
 
