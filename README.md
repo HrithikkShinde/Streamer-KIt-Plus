@@ -2,11 +2,12 @@
 
 # Streamer Kit
 
-**The lightweight, all-in-one Windows 10/11 audio, chat & overlay studio for streamers — built in Rust + Tauri v2 (~100 MB RAM).**
+**The lightweight, all-in-one Windows 10/11 + Linux (PipeWire & PulseAudio) audio, chat & overlay studio for streamers — built in Rust + Tauri v2 (~100 MB RAM).**
 
-Replace heavy multi-app stacks (SteelSeries Sonar, Elgato Wave Link, NVIDIA Broadcast, third-party chat overlays, and music widgets) with one fast, privacy-first desktop app that stays out of your game's FPS.
+Replace heavy multi-app stacks (SteelSeries Sonar, Elgato Wave Link, NVIDIA Broadcast, VB-Audio cables, third-party chat overlays, and music widgets) with one fast, privacy-first desktop app that stays out of your game's FPS. On Linux it needs **zero driver installs** — virtual mic & stream devices are created natively in userspace, no root, no reboot.
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows)](https://github.com/HrithikkShinde/streamer-kit-plus/releases)
+[![Linux](https://img.shields.io/badge/Linux-PipeWire%20%26%20PulseAudio-fca326?style=flat-square&logo=linux)](https://github.com/HrithikkShinde/streamer-kit-plus/releases)
 [![Stack](https://img.shields.io/badge/Built%20With-Rust%20%2B%20Tauri%20v2%20%2B%20React-5b6ef5?style=flat-square)](#architecture--tech-stack)
 [![RAM](https://img.shields.io/badge/Footprint-~100%20MB%20RAM-10b981?style=flat-square)](#why-streamer-kit)
 [![Latest Release](https://img.shields.io/github/v/release/HrithikkShinde/streamer-kit-plus?style=flat-square&label=Download&color=6366f1)](https://github.com/HrithikkShinde/streamer-kit-plus/releases)
@@ -28,7 +29,7 @@ Most streamers end up juggling **4 to 6 background apps** just to get clean audi
 | **Hearing Spotify loudly while keeping it quiet on stream (and off Twitch VODs)** | **Dual-Mix Audio Router** with independent **You** vs. **Stream** faders, **VOD Split**, and **Voice Auto-Ducking** |
 | **Sensitive IEMs / boosted motherboard audio making Discord Go Live streams whisper-quiet** | **Discord IEM Headphone Pad** attenuates your hardware DAC in dB while keeping shared apps at 100% for friends |
 | **Missing chat on a single monitor (or leaking private chat on Display Capture)** | **Smart Ghost HUD** (`WDA_EXCLUDEFROMCAPTURE`) merges Twitch + YouTube + Shorts + Kick with click-through & hover-dodge |
-| **Showing Spotify / YouTube Music on stream without API keys or browser plugins** | **Now Playing Overlay** reads Windows media directly with 3 plug-and-play OBS/Meld Studio widget themes |
+| **Showing Spotify / YouTube Music on stream without API keys or browser plugins** | **Now Playing Overlay** reads native media state (Windows GSMTC / Linux MPRIS2) with 3 plug-and-play OBS/Meld Studio widget themes |
 | **Forgetting to flip Discord Streamer Mode or hide sensitive notifications before going live** | **One-Click Streamer Mode (`Alt+S`)** syncs Discord Streamer Mode, AI Mic, and capture-hidden HUD protection |
 
 ---
@@ -41,7 +42,9 @@ Most streamers end up juggling **4 to 6 background apps** just to get clean audi
 
 > **The Problem:** Budget USB microphones pick up ceiling fans, AC hum, mechanical keyboard clacks, table bumps, harsh `"S"` sibilance, and uneven volume when you lean back or get hyped. Meanwhile, GPU-heavy noise cancellers steal gaming performance, and testing your mic usually forces you into annoying record-and-replay loops.
 >
-> **How Streamer Kit Solves It:** Runs a dedicated, real-time **48 kHz Rust DSP audio pipeline** on the CPU with tight WASAPI buffers, feeding your cleaned voice straight into a virtual cable for Discord, OBS, Meld Studio, and in-game voice chat.
+> **How Streamer Kit Solves It:** Runs a dedicated, real-time **48 kHz Rust DSP audio pipeline** on the CPU with tight WASAPI buffers on Windows (or direct 48 kHz F32 `libpulse-simple` over PipeWire/PulseAudio on Linux), feeding your cleaned voice straight into a virtual mic for Discord, OBS, Meld Studio, and in-game voice chat.
+>
+> **Linux:** identical **3 AI engines (`DeepFilterNet3`, `Hush Vani`, `RNNoise`) and the same 9-stage broadcast DSP chain** as Windows — with 0 underruns, 0 speaker echo, and a +6 dB pre-DSP input trim. No drivers, no root.
 
 ![Clearcast AI, Hush Primary-Speaker Lock, Lookahead Gate & Optical Compressor](docs/screenshots/ai-mic-dsp.png)
 
@@ -68,7 +71,7 @@ Most streamers end up juggling **4 to 6 background apps** just to get clean audi
 
 > **The Problem:** You want loud footsteps in your headphones, quiet background music for yourself, louder music for chat, **zero copyrighted music saved to your Twitch VOD**, and a panic button if a private video or DM sound plays — without paying for hardware mixers or messing up every app on your PC.
 >
-> **How Streamer Kit Solves It:** Uses native Windows 11 per-process WASAPI loopback capture with **strict manual opt-in** (it never touches apps you didn't assign). Each of the 4 channels (**Game**, **Voice Chat**, **Music**, **Browser**) gives you two completely independent faders: **YOU** (headphones) and **STREAM** (OBS / Meld Studio).
+> **How Streamer Kit Solves It:** Uses native Windows 11 per-process WASAPI loopback capture (on Linux: Flatpak-safe per-app discovery via `pactl list sink-inputs` and Dual-Mix VOD split via `move-sink-input`) with **strict manual opt-in** (it never touches apps you didn't assign). Each of the 4 channels (**Game**, **Voice Chat**, **Music**, **Browser**) gives you two completely independent faders: **YOU** (headphones) and **STREAM** (OBS / Meld Studio).
 
 #### What each tool inside Audio Router does & when to use it
 
@@ -94,7 +97,7 @@ Most streamers end up juggling **4 to 6 background apps** just to get clean audi
 >
 > `1. Shared App locked at 100%` → `2. Discord Go Live captures full loudness` → `3. Hardware Headphone DAC lowered in dB (-18 dB) for your ears`
 >
-> Because Discord captures *before* the physical Windows endpoint DAC (`IAudioEndpointVolume`), lowering your headphone output directly in decibels keeps your IEMs comfortable while your friends hear **100% full, crisp browser/game audio** — and non-shared strips like **Voice Chat** automatically rebalance upward so your friends' voices stay clear.
+> Because Discord captures *before* the physical Windows endpoint DAC (`IAudioEndpointVolume`), lowering your headphone output directly in decibels keeps your IEMs comfortable while your friends hear **100% full, crisp browser/game audio** — and non-shared strips like **Voice Chat** automatically rebalance upward so your friends' voices stay clear. On Linux the same effect is achieved with `pactl set-sink-volume` on your hardware headphone sink.
 
 #### Built-in Ear-Safety Protections
 - **Never blasts your ears:** Always lowers the hardware DAC *before* lifting app volume when turning ON, and always lowers app volume *before* restoring normal DAC volume when turning OFF.
@@ -110,6 +113,8 @@ Most streamers end up juggling **4 to 6 background apps** just to get clean audi
 > **The Problem:** Streaming on one monitor usually forces you to Alt-Tab out of fullscreen games to read chat, squint at your phone, or use overlays that show up on Display Capture and block your crosshair. Worse, multi-streaming to Twitch, YouTube Live, YouTube Vertical (Shorts), and Kick means watching 4 separate chat windows.
 >
 > **How Streamer Kit Solves It:** Aggregates **Twitch**, **YouTube Horizontal**, **YouTube Vertical (Shorts)**, and **Kick** into one unified feed and renders a transparent **Smart Ghost HUD** directly over your game that **only you can see**.
+>
+> **Wayland note (honest platform limits):** capture-exclusion (`WDA_EXCLUDEFROMCAPTURE`), the ghost-HUD mouse auto-dodge, and the "Always hide from Taskbar" option are **Windows/X11-only** because of the Wayland security model. On Wayland, keep chat off-stream by using **OBS Window/Game Capture** (never Display Capture) or the built-in OBS Browser Source `http://127.0.0.1:17890/overlay/chat`.
 
 #### What each tool inside Stream Chat does & when to use it
 
@@ -130,7 +135,7 @@ Most streamers end up juggling **4 to 6 background apps** just to get clean audi
 
 > **The Problem:** Viewers constantly ask *"What song is this?"*, yet most stream music widgets require Spotify developer API keys, OAuth logins, browser extensions, or flaky third-party servers.
 >
-> **How Streamer Kit Solves It:** Reads track title, artist, album art, and live playback progress directly from **Windows Native Media Controls (GSMTC)** locally — zero logins, zero API keys, zero browser extensions.
+> **How Streamer Kit Solves It:** Reads track title, artist, album art, and live playback progress locally — from **Windows Native Media Controls (GSMTC)** on Windows and from **native Linux MPRIS2 D-Bus** on Linux (Spotify, Firefox, Chromium, VLC, YouTube Music) — zero logins, zero API keys, zero browser extensions.
 
 #### Highlights
 - **3 Built-in Widget Themes:** Switch live between **Glass Card**, **Compact Pill**, and **Spinning Vinyl** with instant preview.
@@ -149,8 +154,8 @@ Most streamers end up juggling **4 to 6 background apps** just to get clean audi
 
 #### What's inside App Settings
 - **Streamer Mode & Discord Auto-Sync (`Alt+S`):** One click (or `Alt+S`) flips Streamer Mode ON, activates AI Mic + capture-hidden Ghost HUD, and triggers Discord's built-in Streamer Mode via a 15-second **Auto-Fill (3s)** keybind bridge — plus optional **Auto-enable on Meld Studio or OBS**.
-- **Built-in Updater & 2-Version Rollback:** Checks GitHub Releases, verifies official **SHA-256 checksums** automatically, shuts down audio cleanly before installing, and lets you roll back to the previous 2 releases in one click if needed.
-- **System Tray & Single-Instance Startup:** Close-to-Tray, Minimize-to-Tray, Always-Hide-from-Taskbar, Start Minimized, and Windows Startup registration — clicking the shortcut again focuses the existing window instead of opening duplicates.
+- **Built-in Updater & 2-Version Rollback:** Checks GitHub Releases, verifies official **SHA-256 checksums** automatically, shuts down audio cleanly before installing, and lets you roll back to the previous 2 releases in one click if needed. On Linux the **1-click self-updater** checks the separate `linux-v0.1.*` releases and auto-picks your package format: `.AppImage` is replaced atomically in-place and relaunched (no password), while `.deb`/`.rpm` install via `pkexec apt-get install -y --reinstall` / `pkexec dnf install -y` (native GUI password prompt) and relaunch.
+- **System Tray & Single-Instance Startup:** Close-to-Tray, Minimize-to-Tray, Always-Hide-from-Taskbar, Start Minimized, and startup registration — clicking the shortcut again focuses the existing window instead of opening duplicates. On Linux: system tray via `libayatana-appindicator3`, Wayland-safe Close/Send-to-Tray hide (with minimize fallback), XDG autostart via `~/.config/autostart/streamer-kit.desktop` (`--autostart`), config in `~/.config/streamer-kit/`, and a `flock` single-instance lock in `$XDG_RUNTIME_DIR/streamer-kit-<uid>.lock`.
 - **Full JSON Backup & Cloud Folder Auto-Sync:** Export/restore your entire setup (AI Mic presets, Audio Router strips, Chat filters, Now Playing style, App Settings) in one `.json` file, or point it at a Google Drive / OneDrive folder to auto-save on every clean exit.
 
 ---
@@ -160,7 +165,9 @@ Most streamers end up juggling **4 to 6 background apps** just to get clean audi
 > Want a step-by-step walkthrough with OBS / Meld Studio tips and troubleshooting? Read the **[Complete User Guide](docs/USER_GUIDE.md)**.
 
 ### Step 1 — Download & Install
-Download the latest release from **[GitHub Releases](https://github.com/HrithikkShinde/streamer-kit-plus/releases)**:
+Download the latest release from **[GitHub Releases](https://github.com/HrithikkShinde/streamer-kit-plus/releases)**. Note there are **two separate release lines**: Windows (`v0.1.*`) and Linux (`linux-v0.1.*`).
+
+**Windows (`v0.1.*` releases):**
 
 | Download | Best For | Details |
 | --- | --- | --- |
@@ -169,16 +176,30 @@ Download the latest release from **[GitHub Releases](https://github.com/Hrithikk
 
 > **Windows SmartScreen note:** Because Streamer Kit is an open-source indie app without a paid EV certificate, Windows may show *"Windows protected your PC"*. Click **More info → Run anyway**.
 
-### Step 2 — Install VB-Audio Virtual Cable (Free)
-Windows apps hear your processed AI Mic through a virtual audio cable:
+**Linux (`linux-v0.1.*` releases):**
+
+| Download | Best For | Install |
+| --- | --- | --- |
+| **`streamer-kit_*.AppImage`** *(Recommended)* | Any distro | Universal package — make executable and run, no root needed. In-app 1-click updates replace it atomically with **no password prompt**. |
+| **`streamer-kit_*.deb`** | Debian, Ubuntu, PikaOS, Pop!_OS, Mint | `sudo apt install ./streamer-kit_*.deb` |
+| **`streamer-kit_*.rpm`** | Fedora, Bazzite, Nobara, openSUSE | `sudo dnf install streamer-kit-*.rpm` |
+
+### Step 2 — Virtual Audio Devices
+
+**Windows — install VB-Audio Virtual Cable (Free):** Windows apps hear your processed AI Mic through a virtual audio cable:
 1. Download and install **[VB-Audio Virtual Cable](https://vb-audio.com/Cable/)** (`VBCABLE_Setup_x64.exe` as Administrator) and reboot Windows.
 2. Keep your **Windows Default Output** set to your regular headphones/IEMs — do **not** set VB-Cable as your default speakers.
 
+**Linux — nothing to install (zero drivers, no root, no reboot):** virtual devices are auto-created natively in userspace via `pactl` when Streamer Kit starts, on PipeWire (`pipewire-pulse`) or PulseAudio:
+1. **Mic:** set AI Mic Filter **Out** to the sink **`Streamer_Kit_Mic_Sink`** — your processed voice then appears as the source **`Streamer_Kit_Mic`**. Select **`Streamer_Kit_Mic`** as your Microphone in Discord, OBS, Meld Studio, and games.
+2. **Stream audio:** capture **`Monitor of Streamer_Kit_Stream_Mix`** in OBS as an Audio Input Capture to get your Dual-Mix stream/VOD audio.
+3. A built-in 3-second watcher auto-refreshes the device dropdowns whenever you plug in a USB mic or switch Sound profiles (PipeWire/PulseAudio hotplug & profile changes).
+
 ### Step 3 — Start Your AI Mic Filter
 1. Open **Streamer Kit → AI Mic Filter**.
-2. Set **In:** to your physical microphone and **Out:** to **`CABLE Input (VB-Audio Virtual Cable)`**.
+2. Set **In:** to your physical microphone and **Out:** to **`CABLE Input (VB-Audio Virtual Cable)`** on Windows, or **`Streamer_Kit_Mic_Sink`** on Linux.
 3. Pick a preset, click **Start Mic**, and click **Hear Myself** to audition your processed voice live.
-4. In **Discord / OBS / Meld Studio / Games**, select **`CABLE Output (VB-Audio Virtual Cable)`** as your microphone *(turn OFF Discord's Krisp/Noise Suppression so you don't double-process your voice)*.
+4. In **Discord / OBS / Meld Studio / Games**, select **`CABLE Output (VB-Audio Virtual Cable)`** on Windows or **`Streamer_Kit_Mic`** on Linux as your microphone *(turn OFF Discord's Krisp/Noise Suppression so you don't double-process your voice)*.
 
 ### Step 4 — Connect Overlays & Audio Router to OBS / Meld Studio
 All local overlays are served strictly on `127.0.0.1:17890` (never exposed to the internet):
@@ -195,7 +216,7 @@ All local overlays are served strictly on `127.0.0.1:17890` (never exposed to th
 
 ## Global Hotkeys (Anti-Cheat Safe)
 
-Registered via native Windows hotkeys so they work reliably inside fullscreen games without injecting into game processes:
+Registered via native Windows hotkeys (on Linux: X11 only) so they work reliably inside fullscreen games without injecting into game processes. **On Wayland the security model blocks global hotkeys** — use the on-screen **Streamer Mode** button and the OBS Browser Source overlays instead:
 
 | Hotkey | Action |
 | --- | --- |
@@ -209,9 +230,11 @@ Registered via native Windows hotkeys so they work reliably inside fullscreen ga
 
 ## Architecture & Tech Stack
 
-- **Desktop Core:** Rust + Tauri v2 + native Win32 WASAPI (`windows` crate, `cpal`), lock-free/atomic telemetry, RAII COM & multimedia timer guards.
-- **Real-Time Mic DSP:** 48 kHz `DeepFilterNet3` (`tract`) + `RNNoise` Lite, lookahead hysteresis expander/gate, 10-band biquad EQ, split-band `dbx-902` de-esser, BS.1770 LUFS auto-leveler, and hardware endpoint volume guard.
-- **Audio Router:** Native Windows 11 Process Loopback (`AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`), per-app `ISimpleAudioVolume` dual-mix control, hardware `IAudioEndpointVolume` IEM pad, and `127.0.0.1:17890` Axum WebSocket/HTTP overlay server.
+- **Desktop Core:** Rust + Tauri v2. Windows: native Win32 WASAPI (`windows` crate, `cpal`), lock-free/atomic telemetry, RAII COM & multimedia timer guards. Linux: `libayatana-appindicator3` tray, `flock` single-instance lock, XDG config (`~/.config/streamer-kit/`), and `/proc` process detection.
+- **Real-Time Mic DSP:** 48 kHz `DeepFilterNet3` (`tract`) + `RNNoise` Lite + `Hush Vani`, lookahead hysteresis expander/gate, 10-band biquad EQ, split-band `dbx-902` de-esser, BS.1770 LUFS auto-leveler, and hardware endpoint volume guard — driven by WASAPI on Windows and by direct 48 kHz F32 `libpulse-simple` over PipeWire/PulseAudio on Linux (same 9-stage broadcast DSP chain on both).
+- **Audio Router:** Native Windows 11 Process Loopback (`AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`), per-app `ISimpleAudioVolume` dual-mix control, hardware `IAudioEndpointVolume` IEM pad — or on Linux: `pactl` virtual sinks (`Streamer_Kit_Mic_Sink`, `Streamer_Kit_Mic`, `Streamer_Kit_Stream_Mix`), Flatpak-safe per-app discovery via `pactl list sink-inputs`, Dual-Mix VOD split via `move-sink-input`, and IEM pad via `pactl set-sink-volume`; plus an `80%` hardware mic guard via `pactl get/set-source-volume`, and a `127.0.0.1:17890` Axum WebSocket/HTTP overlay server on both platforms.
+- **Now Playing:** Windows GSMTC on Windows; native MPRIS2 D-Bus on Linux (Spotify, Firefox, Chromium, VLC, YouTube Music) — zero API keys on both.
+- **Integration:** Discord/OBS auto-detection via `/proc` on Linux; Discord Streamer Mode keybind sync via `xdotool`; Linux self-updater parses `linux-v0.1.*` releases with SHA-256 verification and atomic `.AppImage` swap or `pkexec apt-get`/`dnf` install.
 - **UI:** React 18 + TypeScript + Tailwind CSS with strict CSP, origin-validated local endpoints, and a full browser preview sandbox for rapid UI testing.
 
 ---
@@ -224,7 +247,7 @@ Registered via native Windows hotkeys so they work reliably inside fullscreen ga
 
 ## Building from Source (Developers)
 
-**Prerequisites:** Node.js 20+, Rust (stable MSVC toolchain on Windows), and Inno Setup 6 *(optional, for building the Windows Setup installer)*.
+**Windows prerequisites:** Node.js 20+, Rust (stable MSVC toolchain), and Inno Setup 6 *(optional, for building the Windows Setup installer)*.
 
 ```powershell
 # Install frontend dependencies
@@ -243,4 +266,30 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 # Build portable EXE + Windows Setup installer
 .\installer\build_installer.ps1
+```
+
+**Linux prerequisites (Debian/Ubuntu/PikaOS example):**
+
+```bash
+sudo apt install build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev \
+  libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev \
+  libpulse-dev libdbus-1-dev patchelf rpm
+```
+
+Then (same Node/Rust setup as above):
+
+```bash
+npm install
+npm run tauri dev
+
+# Build .deb, .AppImage, and .rpm bundles
+./scripts/build-linux.sh
+# or directly:
+npm run tauri build --bundles deb,appimage,rpm
+
+# Tests / lint / typecheck are identical to the Windows flow
+npm test
+npx tsc --noEmit
+npm run lint
+cargo test --manifest-path src-tauri/Cargo.toml
 ```
