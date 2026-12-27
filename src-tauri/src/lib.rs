@@ -2494,7 +2494,10 @@ pub fn run() {
                 if start_cfg.linux_output_boost_enabled {
                     let iem_active = router_setup.get_state_instant().discord_iem_mode;
                     if !iem_active {
-                        let _ = tokio::task::spawn_blocking(move || {
+                        // std::thread::spawn: setup() runs on the GTK main thread with
+                        // no Tokio reactor entered, so tokio::task::spawn_blocking
+                        // would panic ("there is no reactor running").
+                        std::thread::spawn(move || {
                             let _ = apply_linux_output_boost(
                                 start_cfg.linux_output_boost_enabled,
                                 start_cfg.linux_output_boost_pct,
