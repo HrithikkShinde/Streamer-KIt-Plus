@@ -137,6 +137,19 @@
       "log": ".devteam/logs/012.log",
       "started": "2026-12-26T23:26:40.004157+00:00",
       "finished": "2026-12-26T23:28:43.191769+00:00"
+    },
+    {
+      "id": "013",
+      "title": "Full Linux Port + v0.1.37 Merge Bug Audit & End-to-End Verification",
+      "status": "done",
+      "depends_on": [
+        "012"
+      ],
+      "attempts": 1,
+      "score": "GO (0 Crit, 0 High, 54/54 Rust, 27/27 Vitest)",
+      "log": ".devteam/out/013-audit.md",
+      "started": "2026-12-27T09:28:44.743842+00:00",
+      "finished": "2026-12-27T09:38:04.318771+00:00"
     }
   ]
 }

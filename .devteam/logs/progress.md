@@ -30,3 +30,8 @@
 - Status: DONE (commit `3a47b8a`, 2m 03s worker runtime)
 - Files: `src-tauri/tauri.conf.json`, `.github/workflows/build-linux-packages.yml`, `scripts/build-linux.sh`, `HANDOFF.md`, `.devteam/lessons.md`
 - Verification: `bash -n scripts/build-linux.sh`, `cargo test --offline` (49/49 passed), `npm run test` (26/26 passed), `npm run lint` (0 errors), `npm run build` (clean).
+
+## 2026-12-27 — Task 013 (Full Linux + v0.1.37 Merge Bug Audit & Verification)
+- Status: DONE — Verdict **GO** (0 Critical, 0 High, 1 Medium `M-01`, 1 Low `L-01`)
+- Report: `.devteam/out/013-audit.md` (commit `47f8de5`)
+- Verification: `bash -n scripts/build-linux.sh`, `cargo test --offline` (54/54 passed), `npm run test` (27/27 passed), `npm run lint` (0 errors), `npm run build` (clean 2.10s), live PikaOS PipeWire/MPRIS probe passed.

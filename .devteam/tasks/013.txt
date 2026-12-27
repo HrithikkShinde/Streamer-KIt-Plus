@@ -1,0 +1,31 @@
+ID: 013
+Title: Full Linux Port + v0.1.37 Merge Bug Audit & End-to-End Verification
+Deliverable: Structured audit report written to `.devteam/out/013-audit.md` (read-only audit — do NOT edit source code) plus exact verification of every test/lint/build gate.
+Allowed write paths:
+- .devteam/out/013-audit.md
+- HANDOFF.md
+Done means: `.devteam/out/013-audit.md` exists with severity-ranked findings (or explicit "0 Critical/High bugs found"), and `cargo test --offline`, `npm run test`, `npm run lint`, `npm run build`, and `bash -n scripts/build-linux.sh` all exit 0.
+
+STRICT SPEED & FOCUS RULE:
+- Do NOT edit any source files in `src/` or `src-tauri/` (audit only — report bugs clearly with exact file:line, severity, root cause, and suggested fix).
+- Inspect ONLY the Linux & merge changes via `git diff 584c95b..HEAD --stat` and targeted reads of the Linux blocks in:
+  1. `src-tauri/src/router/cable.rs` (PipeWire/PulseAudio `pactl` virtual mic + stream mix provisioner, `run_bundled_mic_driver_provisioner`)
+  2. `src-tauri/src/router/mod.rs` (`parse_pactl_sink_inputs`, `discover_and_sync_windows_apps`, `apply_windows_session_volumes`, `read_default_render_endpoint_info`, `set_default_render_endpoint_db`, `pick_linux_vod_target_sink`, `move_linux_sink_input`)
+  3. `src-tauri/src/settings/mod.rs` (`resolve_linux_config_dir`, `render_linux_autostart_desktop`, `classify_linux_process_name`, `parse_pactl_volume_pct`, `get_or_set_physical_mic_volume`)
+  4. `src-tauri/src/media/mod.rs` (Linux MPRIS D-Bus poller + `load_mpris_art_data_url`)
+  5. `src-tauri/src/updater/mod.rs` (Linux `.AppImage`/`.deb`/`.rpm` validation, `linux-v*` semver parsing, XDG cache dir)
+  6. `src-tauri/tauri.conf.json`, `.github/workflows/build-linux-packages.yml`, `scripts/build-linux.sh`
+
+Audit Checklist (ECC + Rattle):
+- **Correctness / Real Bugs:** Any broken PipeWire/PulseAudio `pactl` argument, wrong channel/rate flag, device matching mismatch between `cpal` and `pactl`, Windows `#[cfg(windows)]` regression, or missing edge-case guard.
+- **ECC Security:** Any shell injection, path traversal, unchecked external input, hardcoded secret, or `.unwrap()` on untrusted data.
+- **Rattle Invariants:** Preconditions, postconditions, clamping, finite float handling, idempotency on repeated provisioner calls.
+- **Test Gates:** Run:
+  `bash -n scripts/build-linux.sh && ~/.cargo/bin/cargo test --offline --manifest-path src-tauri/Cargo.toml && npm run test && npm run lint && npm run build`
+  and paste exact pass counts into `.devteam/out/013-audit.md`.
+
+Format `.devteam/out/013-audit.md` with sections:
+1. Summary & Go/No-Go Verdict
+2. Findings (Critical / High / Medium / Low — each with `file:line`, root cause, and exact fix)
+3. Verification Gate Results (exact counts)
+Then rewrite `HANDOFF.md` (<= 150 lines) and exit.
