@@ -49,7 +49,7 @@
   "bundle": {
     "active": true,
     "targets": ["deb", "appimage", "rpm"],
-    "category": "AudioVideo",
+    "category": "Music",
     "shortDescription": "All-in-one streamer AI mic filter, audio router, chat HUD, and OBS overlays",
     "icon": ["icons/icon.png"],
     "linux": {
