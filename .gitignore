@@ -4,10 +4,12 @@ dist/
 src-tauri/target/
 installer/output/
 
-# Build binaries & logs (keep bundled stream driver!)
+# Build binaries & logs (keep bundled stream & mic drivers!)
 StreamerKit.exe
 *.log
 !drivers/stream-cable/HiFiCableAsioBridgeSetup.exe
+!drivers/mic-cable/
+!drivers/mic-cable/**
 
 # User runtime configs (persisted locally)
 streamer_kit_config.json

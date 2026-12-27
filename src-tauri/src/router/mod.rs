@@ -354,17 +354,18 @@ impl AudioRouter {
             for d in devs {
                 let Ok(name) = d.name() else { continue };
                 let low = name.to_lowercase();
-                // Hide stale 16ch sub-pin of primary VB-CABLE to avoid confusion with AI Mic cable
-                if low.contains("16ch") {
+                // Hide stale 16ch / "16 Ch" sub-pin of VB-CABLE to avoid confusion with Global Mic cable
+                if crate::router::cable::is_16ch_aux_pin(&name) {
                     continue;
                 }
                 let is_headset = name == mon_dev;
                 let is_mic_cable = (!mic_out.is_empty() && name == mic_out)
-                    || (mic_out.is_empty() && low.contains("vb-audio virtual cable"));
+                    || crate::router::cable::is_mic_virtual_cable_name(&name);
 
                 let is_rec = !is_headset
                     && !is_mic_cable
-                    && (low.contains("streamer kit")
+                    && (low.contains("(streamer kit)")
+                        || low.contains("(streamer kit stream)")
                         || low.contains("stream audio")
                         || low.contains("stream mix")
                         || low.contains("hi-fi")

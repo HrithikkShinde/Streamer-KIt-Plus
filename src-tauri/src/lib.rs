@@ -17,8 +17,9 @@ use mic::{
 };
 use router::{
     cable::{
-        open_url_in_browser, open_windows_sound_panel, rename_virtual_cable_endpoints,
-        repair_virtual_cable_sync, run_bundled_driver_provisioner,
+        is_mic_virtual_cable_name, open_url_in_browser, open_windows_sound_panel,
+        rename_mic_cable_endpoints, rename_virtual_cable_endpoints, repair_virtual_cable_sync,
+        run_bundled_driver_provisioner, run_bundled_mic_driver_provisioner,
     },
     obs::auto_configure_obs,
     AudioRouter, RouterMeterSnapshot, RouterState, StripConfig,
@@ -1274,6 +1275,98 @@ async fn install_bundled_stream_driver(
         .map_err(|e| e.to_string())?;
     let _ = app.emit("router-state-updated", &updated);
     Ok(updated)
+}
+
+#[tauri::command]
+async fn install_bundled_mic_driver(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    custom_name: Option<String>,
+) -> Result<(Vec<AudioDeviceInfo>, Vec<AudioDeviceInfo>), String> {
+    if window.label() != "main" {
+        return Err("Only permitted from the main window.".into());
+    }
+    let target_label = custom_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Global Mic".into());
+
+    tokio::task::spawn_blocking(move || run_bundled_mic_driver_provisioner(&target_label))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let (inputs, outputs) = tokio::task::spawn_blocking(|| {
+        (
+            MicEngine::list_input_devices(),
+            MicEngine::list_output_devices(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Failed to enumerate audio devices: {e}"))?;
+
+    let router = state.router.clone();
+    if let Ok(updated) = tokio::task::spawn_blocking(move || router.refresh_sessions()).await {
+        let _ = app.emit("router-state-updated", &updated);
+    }
+    Ok((inputs, outputs))
+}
+
+#[tauri::command]
+async fn rename_mic_cable_windows(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    selected_device_name: String,
+    new_custom_name: String,
+) -> Result<String, String> {
+    if window.label() != "main" {
+        return Err("Only permitted from the main window.".into());
+    }
+    let sel_for_task = selected_device_name.clone();
+    let new_for_task = new_custom_name.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        rename_mic_cable_endpoints(&sel_for_task, &new_for_task)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let trimmed_new = new_custom_name.trim().to_string();
+    let mic = state.mic.clone();
+    let router = state.router.clone();
+    let updated_router = tokio::task::spawn_blocking(move || {
+        let outs = MicEngine::list_output_devices();
+        let low_new = trimmed_new.to_lowercase();
+        let resolved_name = outs
+            .iter()
+            .find(|d| {
+                is_mic_virtual_cable_name(&d.name) && d.name.to_lowercase().contains(&low_new)
+            })
+            .or_else(|| outs.iter().find(|d| is_mic_virtual_cable_name(&d.name)))
+            .map(|d| d.name.clone());
+
+        if let Some(next_out) = resolved_name {
+            let prof = mic.get_profile();
+            if prof.selected_output.eq_ignore_ascii_case(&selected_device_name)
+                || is_mic_virtual_cable_name(&prof.selected_output)
+                || prof.selected_output.is_empty()
+                || prof.selected_output == "None (Metering Only)"
+            {
+                mic.update_profile_prefs(
+                    prof.selected_input,
+                    next_out,
+                    prof.auto_start_mic,
+                    prof.favorites,
+                );
+            }
+        }
+        router.refresh_sessions()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let _ = app.emit("router-state-updated", &updated_router);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -3187,6 +3280,8 @@ pub fn run() {
             set_router_stream_cable,
             rename_stream_cable_windows,
             install_bundled_stream_driver,
+            install_bundled_mic_driver,
+            rename_mic_cable_windows,
             repair_virtual_cable_audio,
             open_sound_control_panel,
             open_external_link,

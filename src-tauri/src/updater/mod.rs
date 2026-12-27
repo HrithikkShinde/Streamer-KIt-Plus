@@ -667,7 +667,7 @@ pub async fn download_and_launch_installer(
                     "-WindowStyle",
                     "Hidden",
                     "-Command",
-                    "$ErrorActionPreference='Stop'; Start-Process -FilePath $env:STREAMER_KIT_INSTALLER_PATH -ArgumentList @('/SP-','/SILENT','/CLOSEAPPLICATIONS','/MERGETASKS=!installstreamcable') -Verb RunAs",
+                    "$ErrorActionPreference='Stop'; Start-Process -FilePath $env:STREAMER_KIT_INSTALLER_PATH -ArgumentList @('/SP-','/SILENT','/CLOSEAPPLICATIONS','/MERGETASKS=!installstreamcable,!installmiccable') -Verb RunAs",
                 ])
                 .creation_flags(CREATE_NO_WINDOW)
                 .status()

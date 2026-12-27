@@ -2094,6 +2094,9 @@ impl MicEngine {
             .map(|devs| {
                 devs.filter_map(|d| {
                     let name = d.name().ok()?;
+                    if crate::router::cable::is_16ch_aux_pin(&name) {
+                        return None;
+                    }
                     Some(AudioDeviceInfo {
                         is_default: name == default_name,
                         name,

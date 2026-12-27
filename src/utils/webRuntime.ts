@@ -1691,8 +1691,13 @@ class WebSandboxRuntime {
     const micOut = this.micProfile.selected_output;
     const headset = "Speakers / Headphones (Browser Audio)";
     return this.knownOutputCables.map((name) => {
+      const low = name.toLowerCase();
       const isHeadset = name === headset;
-      const isMicCable = Boolean(micOut && name === micOut);
+      const isMicCable =
+        Boolean(micOut && name === micOut) ||
+        low.includes("streamer kit mic") ||
+        low.includes("vb-audio virtual cable") ||
+        low.includes("cable input");
       const isRec = !isHeadset && !isMicCable;
       const display_label = isMicCable
         ? `${name} — [Used by AI Mic]`
@@ -2231,9 +2236,16 @@ class WebSandboxRuntime {
         }
         const outputs: AudioDeviceInfo[] = [
           { name: BROWSER_MONITOR_OUT, is_default: false },
-          { name: DEFAULT_OUTPUT_CABLE, is_default: true },
-          { name: "None (Metering Only)", is_default: false },
+          ...this.knownOutputCables
+            .filter((name) => name !== "Speakers / Headphones (Browser Audio)")
+            .map((name) => ({
+              name,
+              is_default: name === this.micProfile.selected_output || name === DEFAULT_OUTPUT_CABLE,
+            })),
         ];
+        if (!outputs.some((d) => d.name === "None (Metering Only)")) {
+          outputs.push({ name: "None (Metering Only)", is_default: false });
+        }
         return [inputs, outputs] as T;
       }
 
@@ -2500,6 +2512,50 @@ class WebSandboxRuntime {
         };
         saveStorage(STORAGE_KEY_ROUTER, this.routerConfig);
         return this.getRouterState() as T;
+      }
+
+      case "install_bundled_mic_driver": {
+        const label =
+          String(a.customName ?? a.custom_name ?? "Global Mic").trim() || "Global Mic";
+        const micCableName = `${label} (Streamer Kit Mic)`;
+        const existingMicIdx = this.knownOutputCables.findIndex((c) => {
+          const low = c.toLowerCase();
+          return (
+            low.includes("streamer kit mic") ||
+            low.includes("vb-audio virtual cable") ||
+            low.includes("cable input")
+          );
+        });
+        if (existingMicIdx >= 0) {
+          this.knownOutputCables = this.knownOutputCables.map((c, idx) =>
+            idx === existingMicIdx ? micCableName : c
+          );
+        } else {
+          this.knownOutputCables = [...this.knownOutputCables, micCableName];
+        }
+        this.micProfile = { ...this.micProfile, selected_output: micCableName };
+        saveStorage(STORAGE_KEY_MIC, this.micProfile);
+        const updatedRouter = this.getRouterState();
+        this.emit("router-state-updated", updatedRouter);
+        return this.invoke("list_audio_devices");
+      }
+
+      case "rename_mic_cable_windows": {
+        const oldName = String(a.selectedDeviceName ?? a.selected_device_name ?? "");
+        const newLabel = String(a.newCustomName ?? a.new_custom_name ?? "").trim();
+        if (!newLabel) throw new Error("Enter a mic cable name first.");
+        const renamed = `${newLabel} (Streamer Kit Mic)`;
+        this.knownOutputCables = this.knownOutputCables.map((c) => (c === oldName ? renamed : c));
+        if (!this.knownOutputCables.includes(renamed)) {
+          this.knownOutputCables = [...this.knownOutputCables, renamed];
+        }
+        if (this.micProfile.selected_output === oldName) {
+          this.micProfile = { ...this.micProfile, selected_output: renamed };
+          saveStorage(STORAGE_KEY_MIC, this.micProfile);
+        }
+        const updatedRouter = this.getRouterState();
+        this.emit("router-state-updated", updatedRouter);
+        return `Renamed 2 endpoint(s) to '${renamed}' and verified 48 kHz sync!` as T;
       }
 
       case "repair_virtual_cable_audio":
