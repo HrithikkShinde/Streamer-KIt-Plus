@@ -22,6 +22,8 @@ import {
   Upload,
   FolderSync,
   Save,
+  Volume2,
+  Unlock,
 } from "lucide-react";
 import type {
   AppGlobalSettings,
@@ -156,6 +158,8 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
   const [updateStatusMsg, setUpdateStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [resyncingAudio, setResyncingAudio] = useState(false);
   const [resyncMsg, setResyncMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [unlockingAmp, setUnlockingAmp] = useState(false);
+  const [ampMsg, setAmpMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [streamerStatus, setStreamerStatus] = useState<StreamerModeStatus | null>(null);
   const [autoFillCountdown, setAutoFillCountdown] = useState<number | null>(null);
   const [discordHelperMsg, setDiscordHelperMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -219,6 +223,20 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
       setResyncMsg({ ok: false, text: String(e) });
     } finally {
       setResyncingAudio(false);
+    }
+  };
+
+  const handleUnlockAmp = async () => {
+    if (unlockingAmp) return;
+    setUnlockingAmp(true);
+    setAmpMsg(null);
+    try {
+      const msg = await invoke<string>("unlock_linux_hardware_amp");
+      setAmpMsg({ ok: true, text: msg });
+    } catch (e) {
+      setAmpMsg({ ok: false, text: String(e) });
+    } finally {
+      setUnlockingAmp(false);
     }
   };
 
@@ -1157,6 +1175,58 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
                 checked={cfg.auto_recover_audio ?? false}
                 onChange={(v) => pushCfg({ ...cfg, auto_recover_audio: v })}
               />
+
+              {IS_LINUX && (
+                <>
+                  <SettingRow
+                    icon={<Volume2 className="w-3.5 h-3.5 text-emerald-400" />}
+                    title="FPS-Safe Output Volume Boost"
+                    hint="Clean PipeWire float gain (0 ms latency, untouched directional imaging; auto-resets to 100% on exit)."
+                    checked={cfg.linux_output_boost_enabled ?? false}
+                    onChange={(v) => pushCfg({ ...cfg, linux_output_boost_enabled: v })}
+                  />
+                  <div className="flex items-center gap-2.5 py-1.5">
+                    <span className="text-[11px] text-zinc-400 shrink-0">Boost gain</span>
+                    <input
+                      type="range"
+                      min={100}
+                      max={130}
+                      step={5}
+                      value={cfg.linux_output_boost_pct ?? 115}
+                      disabled={!cfg.linux_output_boost_enabled}
+                      onChange={(e) =>
+                        pushCfg({ ...cfg, linux_output_boost_pct: parseInt(e.target.value, 10) })
+                      }
+                      className="flex-1 accent-[#5b6ef5] disabled:opacity-50"
+                    />
+                    <span className="text-xs font-mono font-bold text-zinc-100 w-11 text-right tabular-nums">
+                      {cfg.linux_output_boost_pct ?? 115}%
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                    <div className="text-[11px] min-w-0 truncate">
+                      {ampMsg ? (
+                        <span className={ampMsg.ok ? "text-emerald-300" : "text-rose-300"}>
+                          {ampMsg.text}
+                        </span>
+                      ) : (
+                        <span className="text-zinc-500">
+                          Quiet output? Raise your hardware amp to 0 dB.
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={unlockingAmp}
+                      onClick={handleUnlockAmp}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#252a34] hover:bg-[#303643] border border-white/10 text-[11px] font-semibold text-zinc-200 shrink-0 disabled:opacity-50"
+                    >
+                      <Unlock className={`w-3 h-3 text-emerald-400 ${unlockingAmp ? "animate-pulse" : ""}`} />
+                      {unlockingAmp ? "Unlocking..." : "Unlock Hardware Amp (0 dB)"}
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
 

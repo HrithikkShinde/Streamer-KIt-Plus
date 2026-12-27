@@ -26,9 +26,9 @@ use router::{
 };
 use server::{start_overlay_server, OverlayServerState};
 use settings::{
-    detect_streaming_processes, get_or_set_physical_mic_volume, parse_backup_json,
-    send_discord_streamer_keybind, write_backup_to_folder, AppGlobalSettings, AppSettingsManager,
-    FullBackupBundle, HwMicStatus,
+    apply_linux_output_boost, detect_streaming_processes, get_or_set_physical_mic_volume,
+    parse_backup_json, send_discord_streamer_keybind, unlock_linux_hardware_alsa_amp,
+    write_backup_to_folder, AppGlobalSettings, AppSettingsManager, FullBackupBundle, HwMicStatus,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -68,12 +68,12 @@ fn hide_window_linux_safe(app: &AppHandle, label: &str, delay_ms: u64) {
         let h = app_handle.clone();
         let _ = app_handle.run_on_main_thread(move || {
             if let Some(win) = h.get_webview_window(&label_owned) {
+                // On KDE Plasma / Wayland, GTK3 hide() alone can leave the toplevel
+                // mapped on screen. Always minimize() first (unconditionally - the
+                // is_visible() check raced the compositor and skipped it on Wayland),
+                // then hide() so the window is truly gone from screen + taskbar.
+                let _ = win.minimize();
                 let _ = win.hide();
-                // On KDE Plasma / Wayland, GTK3 hide() can still leave the toplevel mapped;
-                // fall back to minimize() so clicking X or Send to Tray always clears the screen.
-                if win.is_visible().unwrap_or(false) {
-                    let _ = win.minimize();
-                }
             }
         });
     });
@@ -374,12 +374,32 @@ fn update_app_settings(
     if window.label() != "main" {
         return Err("Updating app settings is only permitted from the main window.".into());
     }
+    let prev_cfg = state.app_settings.get();
     let saved = state.app_settings.try_update(settings)?;
     state.mic.set_ultra_low_latency(saved.ultra_low_latency);
 
     if let Some(win) = app.get_webview_window("main") {
         if win.is_visible().unwrap_or(true) {
             let _ = win.set_skip_taskbar(saved.always_hide_from_taskbar);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        // FPS-safe Clean Output Boost: only apply while Discord IEM pad is off
+        // so the dedicated hardware path keeps untouched directional imaging.
+        let iem_active = state.router.get_state_instant().discord_iem_mode;
+        let changed = prev_cfg.linux_output_boost_enabled != saved.linux_output_boost_enabled
+            || prev_cfg.linux_output_boost_pct != saved.linux_output_boost_pct;
+        if changed && !iem_active {
+            let apply_enabled = saved.linux_output_boost_enabled;
+            let apply_pct = saved.linux_output_boost_pct;
+            tauri::async_runtime::spawn(async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = apply_linux_output_boost(apply_enabled, apply_pct);
+                })
+                .await;
+            });
         }
     }
 
@@ -440,6 +460,13 @@ async fn install_release_version(
         &state.chat,
         &state.media,
     );
+    #[cfg(target_os = "linux")]
+    {
+        // Restore the clean output path to 100% on true exit.
+        if state.app_settings.get().linux_output_boost_enabled {
+            let _ = apply_linux_output_boost(false, 100);
+        }
+    }
     state.media.stop_polling();
     state.chat.stop_all();
     state.mic.set_user_stopped();
@@ -554,6 +581,16 @@ fn hide_main_to_tray(window: tauri::WebviewWindow, app: AppHandle) {
         let _ = win.set_skip_taskbar(true);
         let _ = win.hide();
     }
+}
+
+/// Best-effort Linux hardware amp unlock (0 dB) for the Clean Output Boost.
+/// Main-window guarded; no-op message on non-Linux builds.
+#[tauri::command]
+fn unlock_linux_hardware_amp(window: tauri::WebviewWindow) -> Result<String, String> {
+    if window.label() != "main" {
+        return Err("Unlocking the hardware amp is only permitted from the main window.".into());
+    }
+    unlock_linux_hardware_alsa_amp()
 }
 
 // --- Mic Commands ---
@@ -2368,6 +2405,13 @@ pub fn run() {
                             &chat_win_evt,
                             &media_win_evt,
                         );
+                        #[cfg(target_os = "linux")]
+                        {
+                            // Restore the clean output path to 100% on true exit.
+                            if app_settings_win_evt.get().linux_output_boost_enabled {
+                                let _ = apply_linux_output_boost(false, 100);
+                            }
+                        }
                         media_win_evt.stop_polling();
                         chat_win_evt.stop_all();
                         mic_win_evt.set_user_stopped();
@@ -2441,6 +2485,23 @@ pub fn run() {
                         });
                     }
                 });
+            }
+
+            #[cfg(target_os = "linux")]
+            {
+                // Re-apply the saved FPS-safe Clean Output Boost on startup, but
+                // never while Discord IEM pad is active (keeps imaging untouched).
+                if start_cfg.linux_output_boost_enabled {
+                    let iem_active = router_setup.get_state_instant().discord_iem_mode;
+                    if !iem_active {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = apply_linux_output_boost(
+                                start_cfg.linux_output_boost_enabled,
+                                start_cfg.linux_output_boost_pct,
+                            );
+                        });
+                    }
+                }
             }
 
             // Apply initial Ghost HUD stream-capture exclusion, saved bounds & DWM borderless flags
@@ -2607,6 +2668,13 @@ pub fn run() {
                             &chat_for_menu,
                             &media_for_menu,
                         );
+                        #[cfg(target_os = "linux")]
+                        {
+                            // Restore the clean output path to 100% on tray quit.
+                            if cfg_for_menu.get().linux_output_boost_enabled {
+                                let _ = apply_linux_output_boost(false, 100);
+                            }
+                        }
                         media_for_menu.stop_polling();
                         chat_for_menu.stop_all();
                         mic_for_menu.set_user_stopped();
@@ -3402,6 +3470,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_app_settings,
             update_app_settings,
+            unlock_linux_hardware_amp,
             get_app_version_info,
             check_for_updates,
             install_release_version,

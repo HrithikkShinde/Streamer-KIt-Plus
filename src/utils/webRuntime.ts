@@ -316,6 +316,8 @@ function defaultAppSettings(): AppGlobalSettings {
     streamer_mode_auto_detect_obs_meld: false,
     streamer_mode_ensure_mic: true,
     auto_backup_folder: "",
+    linux_output_boost_enabled: false,
+    linux_output_boost_pct: 115,
   };
 }
 
@@ -2816,6 +2818,9 @@ class WebSandboxRuntime {
         );
         return `${folder.replace(/[\\/]+$/, "")}\\streamer-kit-backup.json (saved in Desktop app; use Download .json in browser preview)` as T;
       }
+
+      case "unlock_linux_hardware_amp":
+        return "Hardware ALSA amp unlocked to 100% (0 dB) (preview)." as T;
 
       default:
         throw new Error(`Unsupported command in Web Sandbox: ${cmd}`);

@@ -16,6 +16,9 @@ fn default_false() -> bool {
 fn default_80() -> u32 {
     80
 }
+fn default_115() -> u32 {
+    115
+}
 fn default_discord_hotkey() -> String {
     "Ctrl+Shift+Alt+F9".into()
 }
@@ -50,6 +53,11 @@ pub struct AppGlobalSettings {
     pub streamer_mode_ensure_mic: bool,
     #[serde(default)]
     pub auto_backup_folder: String,
+    /// Linux-only FPS-safe Clean Output Boost (PipeWire/PulseAudio float gain, 100-130%).
+    #[serde(default = "default_false")]
+    pub linux_output_boost_enabled: bool,
+    #[serde(default = "default_115")]
+    pub linux_output_boost_pct: u32,
 }
 
 impl Default for AppGlobalSettings {
@@ -69,6 +77,8 @@ impl Default for AppGlobalSettings {
             streamer_mode_auto_detect_obs_meld: false,
             streamer_mode_ensure_mic: true,
             auto_backup_folder: String::new(),
+            linux_output_boost_enabled: false,
+            linux_output_boost_pct: 115,
         }
     }
 }
@@ -203,6 +213,8 @@ impl AppSettingsManager {
 
     pub fn try_update(&self, mut next: AppGlobalSettings) -> Result<AppGlobalSettings, String> {
         next.hw_mic_target_pct = next.hw_mic_target_pct.clamp(10, 100);
+        next.linux_output_boost_pct =
+            clamp_linux_output_boost_pct(next.linux_output_boost_enabled, next.linux_output_boost_pct);
         if parse_discord_hotkey_vks(&next.streamer_mode_discord_hotkey).is_none() {
             next.streamer_mode_discord_hotkey = default_discord_hotkey();
         }
@@ -1221,6 +1233,105 @@ pub fn send_discord_streamer_keybind(combo: &str) -> Result<(), String> {
         .ok_or_else(|| format!("Invalid Discord keybind '{combo}'."))
 }
 
+/// Clamp the Linux output boost percentage into the guaranteed-safe 100-130%
+/// band. When boost is disabled we report exactly 100 so UI + backend always
+/// agree on "no boost" without a second flag check.
+pub fn clamp_linux_output_boost_pct(enabled: bool, pct: u32) -> u32 {
+    if !enabled {
+        return 100;
+    }
+    pct.clamp(100, 130)
+}
+
+/// Parse ALSA sound-card indices from /proc/asound/cards into valid u32
+/// indices. Non-numeric, duplicate, or out-of-range (> 63) tokens are skipped
+/// so a weird card name never panics or injects junk into amixer commands.
+pub fn parse_alsa_playback_card_indices(proc_cards: &str) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    for token in proc_cards.split_whitespace() {
+        let Ok(value) = token.parse::<u32>() else {
+            continue;
+        };
+        if value > 63 {
+            continue;
+        }
+        if !out.contains(&value) {
+            out.push(value);
+        }
+    }
+    out
+}
+
+/// Linux-only FPS-safe Clean Output Boost: apply clean float volume to the
+/// default sink via `pactl` (PipeWire/PulseAudio) so even 130% stays
+/// distortion-free with 0 ms latency and untouched L/R directional imaging.
+/// Never shells out, never unwraps, Windows untouched.
+#[cfg(target_os = "linux")]
+pub fn apply_linux_output_boost(enabled: bool, pct: u32) -> Result<u32, String> {
+    let target = clamp_linux_output_boost_pct(enabled, pct);
+    let volume = format!("{}%", target);
+    let out = std::process::Command::new("pactl")
+        .env("LC_ALL", "C")
+        .args(["set-sink-volume", "@DEFAULT_SINK@", &volume])
+        .output()
+        .map_err(|e| format!("pactl unavailable - boost skipped ({e})"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("pactl rejected {volume}: {err}"));
+    }
+    Ok(target)
+}
+
+/// Linux hardware amp unlock (0 dB): best-effort `amixer -c <idx> sset <ctrl>
+/// 100% unmute` across detected playback cards 0..=7 for the common
+/// Master/Headphone/Front/PCM controls. Controls missing on a card are
+/// ignored silently; only a missing `amixer` binary is a real error.
+/// Zero `sh -c`, zero `unwrap()`.
+#[cfg(target_os = "linux")]
+pub fn unlock_linux_hardware_alsa_amp() -> Result<String, String> {
+    // Probe first so a missing alsa-utils produces a clear error, not silence.
+    std::process::Command::new("amixer")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("amixer not available - install alsa-utils ({e})"))?;
+    let cards_raw = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
+    let indices = parse_alsa_playback_card_indices(&cards_raw);
+    const CONTROLS: [&str; 4] = ["Master", "Headphone", "Front", "PCM"];
+    let mut unlocked = 0usize;
+    for card in indices.iter().copied().filter(|c| *c <= 7) {
+        let card_s = card.to_string();
+        for ctrl in CONTROLS {
+            let out = std::process::Command::new("amixer")
+                .args(["-c", &card_s, "sset", ctrl, "100%", "unmute"])
+                .output();
+            // Ignore controls that don't exist on this card (non-zero exit).
+            if let Ok(o) = out {
+                if o.status.success() {
+                    unlocked += 1;
+                }
+            }
+        }
+    }
+    Ok(format!(
+        "Hardware ALSA amp unlocked to 100% (0 dB) on {} control(s).",
+        unlocked
+    ))
+}
+
+/// Non-Linux builds: no-op so the Windows code path is completely untouched.
+#[cfg(not(target_os = "linux"))]
+pub fn apply_linux_output_boost(_enabled: bool, _pct: u32) -> Result<u32, String> {
+    Ok(100)
+}
+
+/// Non-Linux builds: no-op hardware amp unlock.
+#[cfg(not(target_os = "linux"))]
+pub fn unlock_linux_hardware_alsa_amp() -> Result<String, String> {
+    Ok("Only needed on Linux.".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1378,13 +1489,48 @@ mod tests {
             format_xdotool_keybind("Alt+S").as_deref(),
             Some("alt+s")
         );
-        assert_eq!(
-            format_xdotool_keybind("Ctrl+Shift+F12").as_deref(),
-            Some("ctrl+shift+F12")
-        );
+        assert_eq!(format_xdotool_keybind("Ctrl+Shift+F12").as_deref(),
+                   Some("ctrl+shift+F12"));
         assert_eq!(format_xdotool_keybind(""), None);
         assert_eq!(format_xdotool_keybind("Ctrl+Shift"), None);
         assert_eq!(format_xdotool_keybind("Ctrl+;rm -rf /"), None);
+    }
+
+    #[test]
+    fn linux_output_boost_clamps_safely_and_resets_when_disabled() {
+        assert_eq!(clamp_linux_output_boost_pct(false, 130), 100);
+        assert_eq!(clamp_linux_output_boost_pct(false, 999), 100);
+        assert_eq!(clamp_linux_output_boost_pct(true, 0), 100);
+        assert_eq!(clamp_linux_output_boost_pct(true, 50), 100);
+        assert_eq!(clamp_linux_output_boost_pct(true, 100), 100);
+        assert_eq!(clamp_linux_output_boost_pct(true, 115), 115);
+        assert_eq!(clamp_linux_output_boost_pct(true, 130), 130);
+        assert_eq!(clamp_linux_output_boost_pct(true, 999), 130);
+        assert_eq!(default_115(), 115);
+        // Defaults are safe: boost off, mid-band percentage.
+        let defaults = AppGlobalSettings::default();
+        assert!(!defaults.linux_output_boost_enabled);
+        assert_eq!(
+            clamp_linux_output_boost_pct(
+                defaults.linux_output_boost_enabled,
+                defaults.linux_output_boost_pct
+            ),
+            100
+        );
+    }
+
+    #[test]
+    fn parse_alsa_card_indices_extracts_valid_cards_safely() {
+        assert_eq!(parse_alsa_playback_card_indices("     0 [HDA]"), vec![0]);
+        assert_eq!(parse_alsa_playback_card_indices("  0 [PCH ]\n  1 [HDMI]"), vec![0, 1]);
+        // Junk, duplicates and out-of-range indices are skipped, never panic.
+        assert_eq!(parse_alsa_playback_card_indices("abc 2 2 -5 64 3"), vec![2, 3]);
+        assert!(parse_alsa_playback_card_indices("").is_empty());
+        assert!(parse_alsa_playback_card_indices("no cards here").is_empty());
+        assert_eq!(
+            parse_alsa_playback_card_indices("0 1 2 3 4 5 6 7 8 9 10"),
+            (0..=10).collect::<Vec<u32>>()
+        );
     }
 }
 

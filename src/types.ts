@@ -346,6 +346,8 @@ export interface AppGlobalSettings {
   streamer_mode_auto_detect_obs_meld?: boolean;
   streamer_mode_ensure_mic?: boolean;
   auto_backup_folder?: string;
+  linux_output_boost_enabled?: boolean;
+  linux_output_boost_pct?: number;
 }
 
 export interface HwMicStatus {
