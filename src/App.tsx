@@ -484,11 +484,17 @@ export default function App() {
               </span>
               <span
                 className={`inline-flex items-center gap-1 font-semibold ${
-                  flight.ghost_hud_capture_hidden ? "text-emerald-300" : "text-amber-300"
+                  typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent)
+                    ? "text-cyan-300"
+                    : flight.ghost_hud_capture_hidden
+                    ? "text-emerald-300"
+                    : "text-amber-300"
                 }`}
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                Ghost HUD {flight.ghost_hud_capture_hidden ? "Capture-Hidden" : "Visible to OBS"}
+                {typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent)
+                  ? "Ghost HUD (Use OBS Window Capture)"
+                  : `Ghost HUD ${flight.ghost_hud_capture_hidden ? "Capture-Hidden" : "Visible to OBS"}`}
               </span>
               <span className="text-zinc-300 font-semibold">
                 Chats: {flight.connected_chats}/4

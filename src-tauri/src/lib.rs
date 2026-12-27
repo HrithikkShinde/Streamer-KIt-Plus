@@ -57,6 +57,59 @@ pub struct AppState {
     pub server_port: u16,
 }
 
+#[cfg(target_os = "linux")]
+fn hide_window_linux_safe(app: &AppHandle, label: &str, delay_ms: u64) {
+    let app_handle = app.clone();
+    let label_owned = label.to_string();
+    std::thread::spawn(move || {
+        if delay_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        }
+        let h = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            if let Some(win) = h.get_webview_window(&label_owned) {
+                let _ = win.hide();
+                // On KDE Plasma / Wayland, GTK3 hide() can still leave the toplevel mapped;
+                // fall back to minimize() so clicking X or Send to Tray always clears the screen.
+                if win.is_visible().unwrap_or(false) {
+                    let _ = win.minimize();
+                }
+            }
+        });
+    });
+}
+
+#[cfg(target_os = "linux")]
+struct LinuxSingleInstanceGuard {
+    _file: std::fs::File,
+}
+
+#[cfg(target_os = "linux")]
+fn acquire_linux_single_instance_lock() -> Option<LinuxSingleInstanceGuard> {
+    use std::os::unix::io::AsRawFd;
+    let lock_dir = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let uid = unsafe { libc::geteuid() };
+    let lock_path = lock_dir.join(format!("streamer-kit-{uid}.lock"));
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+    else {
+        return None;
+    };
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        Some(LinuxSingleInstanceGuard { _file: file })
+    } else {
+        None
+    }
+}
+
 fn restore_main_window(app: &AppHandle, always_hide_taskbar: bool) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_skip_taskbar(always_hide_taskbar);
@@ -492,6 +545,11 @@ fn hide_main_to_tray(window: tauri::WebviewWindow, app: AppHandle) {
         return;
     }
     MAIN_WINDOW_VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_os = "linux")]
+    {
+        hide_window_linux_safe(&app, "main", 25);
+    }
+    #[cfg(not(target_os = "linux"))]
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_skip_taskbar(true);
         let _ = win.hide();
@@ -2196,6 +2254,10 @@ pub fn run() {
     let Some(single_instance_guard) = acquire_single_instance_or_focus_existing() else {
         return;
     };
+    #[cfg(target_os = "linux")]
+    let Some(_linux_single_instance_guard) = acquire_linux_single_instance_lock() else {
+        return;
+    };
     #[cfg(windows)]
     let wake_event_raw = single_instance_guard.wake_event_raw();
     #[cfg(windows)]
@@ -2250,6 +2312,9 @@ pub fn run() {
             if window.label() == "volume-mixer" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
+                    #[cfg(target_os = "linux")]
+                    hide_window_linux_safe(&window.app_handle(), "volume-mixer", 25);
+                    #[cfg(not(target_os = "linux"))]
                     let _ = window.hide();
                     let _ = window.app_handle().emit("volume-mixer-visibility", false);
                 }
@@ -2258,6 +2323,9 @@ pub fn run() {
             if window.label() == "chat-overlay" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
+                    #[cfg(target_os = "linux")]
+                    hide_window_linux_safe(&window.app_handle(), "chat-overlay", 25);
+                    #[cfg(not(target_os = "linux"))]
                     let _ = window.hide();
                     {
                         let mut ov = chat_win_evt
@@ -2287,12 +2355,7 @@ pub fn run() {
                         }
                         #[cfg(target_os = "linux")]
                         {
-                            // GTK3/Wayland can swallow synchronous hide() inside delete-event;
-                            // defer hide to the next main-loop tick so clicking X hides reliably.
-                            let win_hide = window.clone();
-                            let _ = window.app_handle().run_on_main_thread(move || {
-                                let _ = win_hide.hide();
-                            });
+                            hide_window_linux_safe(&window.app_handle(), "main", 25);
                         }
                         #[cfg(not(any(windows, target_os = "linux")))]
                         let _ = window.hide();
@@ -2320,8 +2383,13 @@ pub fn run() {
                 WindowEvent::Resized(_) => {
                     let cfg = app_settings_win_evt.get();
                     if cfg.minimize_to_tray && window.is_minimized().unwrap_or(false) {
-                        let _ = window.set_skip_taskbar(true);
-                        let _ = window.hide();
+                        #[cfg(target_os = "linux")]
+                        hide_window_linux_safe(&window.app_handle(), "main", 25);
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            let _ = window.set_skip_taskbar(true);
+                            let _ = window.hide();
+                        }
                         MAIN_WINDOW_VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
@@ -2338,8 +2406,13 @@ pub fn run() {
             let start_cfg = app_settings_setup.get();
             if let Some(main_win) = app.get_webview_window("main") {
                 if start_cfg.start_minimized_to_tray && launched_via_autostart {
-                    let _ = main_win.set_skip_taskbar(true);
-                    let _ = main_win.hide();
+                    #[cfg(target_os = "linux")]
+                    hide_window_linux_safe(&handle, "main", 150);
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        let _ = main_win.set_skip_taskbar(true);
+                        let _ = main_win.hide();
+                    }
                     MAIN_WINDOW_VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
                 } else if start_cfg.always_hide_from_taskbar {
                     let _ = main_win.set_skip_taskbar(true);

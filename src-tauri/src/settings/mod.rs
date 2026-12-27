@@ -1156,7 +1156,65 @@ pub fn send_discord_streamer_keybind(combo: &str) -> Result<(), String> {
     main_down_res
 }
 
-#[cfg(not(windows))]
+/// Converts a Streamer Kit hotkey string (e.g. `Ctrl+Shift+Alt+F9`) into an `xdotool key` chord
+/// (e.g. `ctrl+shift+alt+F9`). Pure function — validated via `parse_discord_hotkey_vks`.
+pub fn format_xdotool_keybind(combo: &str) -> Option<String> {
+    parse_discord_hotkey_vks(combo)?;
+    let mut parts: Vec<String> = Vec::new();
+    for raw in combo.split('+') {
+        let up = raw.trim().to_ascii_uppercase();
+        if up.is_empty() {
+            return None;
+        }
+        let mapped = match up.as_str() {
+            "CTRL" | "CONTROL" => "ctrl".to_string(),
+            "SHIFT" => "shift".to_string(),
+            "ALT" => "alt".to_string(),
+            k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => {
+                k.to_ascii_lowercase()
+            }
+            k if k.starts_with('F') && k[1..].parse::<u8>().ok().is_some_and(|n| (1..=24).contains(&n)) => {
+                k.to_string()
+            }
+            "PAUSE" => "Pause".to_string(),
+            "SCROLL" | "SCROLLLOCK" => "Scroll_Lock".to_string(),
+            "INSERT" => "Insert".to_string(),
+            "HOME" => "Home".to_string(),
+            "END" => "End".to_string(),
+            "PGUP" | "PAGEUP" => "Prior".to_string(),
+            "PGDN" | "PAGEDOWN" => "Next".to_string(),
+            _ => return None,
+        };
+        parts.push(mapped);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("+"))
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn send_discord_streamer_keybind(combo: &str) -> Result<(), String> {
+    let chord = format_xdotool_keybind(combo)
+        .ok_or_else(|| format!("Invalid Discord keybind '{combo}'. Use e.g. Ctrl+Shift+Alt+F9."))?;
+    let status = std::process::Command::new("xdotool")
+        .args(["key", "--clearmodifiers", &chord])
+        .status();
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!(
+            "xdotool exited with status {s} while sending '{chord}'. Ensure X11/XWayland is active."
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(
+            "Install 'xdotool' (sudo apt install xdotool) to sync Discord Streamer Mode keybinds on Linux."
+                .into(),
+        ),
+        Err(e) => Err(format!("Failed to run xdotool: {e}")),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn send_discord_streamer_keybind(combo: &str) -> Result<(), String> {
     parse_discord_hotkey_vks(combo)
         .map(|_| ())
@@ -1308,6 +1366,25 @@ mod tests {
         assert_eq!(classify_linux_process_name("jobs", "/usr/bin/jobs"), (false, false));
         assert_eq!(classify_linux_process_name("obsessive", ""), (false, false));
         assert_eq!(classify_linux_process_name("", ""), (false, false));
+    }
+
+    #[test]
+    fn linux_xdotool_keybind_formats_valid_and_rejects_invalid() {
+        assert_eq!(
+            format_xdotool_keybind("Ctrl+Shift+Alt+F9").as_deref(),
+            Some("ctrl+shift+alt+F9")
+        );
+        assert_eq!(
+            format_xdotool_keybind("Alt+S").as_deref(),
+            Some("alt+s")
+        );
+        assert_eq!(
+            format_xdotool_keybind("Ctrl+Shift+F12").as_deref(),
+            Some("ctrl+shift+F12")
+        );
+        assert_eq!(format_xdotool_keybind(""), None);
+        assert_eq!(format_xdotool_keybind("Ctrl+Shift"), None);
+        assert_eq!(format_xdotool_keybind("Ctrl+;rm -rf /"), None);
     }
 }
 

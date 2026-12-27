@@ -1023,6 +1023,41 @@ impl AudioRouter {
         };
         let discovered = discover_and_sync_windows_apps(targets_opt);
 
+        #[cfg(target_os = "linux")]
+        if !cfg.stream_output_disabled
+            && !cfg.stream_output_device.trim().is_empty()
+            && !cfg.app_assignments.is_empty()
+        {
+            if let Ok(out) = std::process::Command::new("pactl")
+                .env("LC_ALL", "C")
+                .args(["list", "sink-inputs"])
+                .output()
+            {
+                let entries = parse_pactl_sink_inputs(&String::from_utf8_lossy(&out.stdout));
+                for entry in entries {
+                    let bin_key = entry.binary.to_lowercase();
+                    let name_key = entry.app_name.to_lowercase();
+                    let strip_id = cfg
+                        .app_assignments
+                        .get(&bin_key)
+                        .or_else(|| cfg.app_assignments.get(&name_key));
+                    if let Some(sid) = strip_id {
+                        if let Some(strip) = cfg.strips.iter().find(|s| &s.id == sid) {
+                            let target = pick_linux_vod_target_sink(
+                                strip.stream_muted,
+                                strip.vod_enabled,
+                                &cfg.stream_output_device,
+                                "@DEFAULT_SINK@",
+                            );
+                            if !target.is_empty() {
+                                let _ = move_linux_sink_input(entry.index, target);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let list: Vec<AvailableAppInfo> = discovered
             .into_iter()
             .map(|(pid, key, proc_name, display_name, has_audio_session)| {

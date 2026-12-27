@@ -1233,7 +1233,13 @@ pub fn open_url_in_browser(url: &str) {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open")
+            .arg(normalized)
+            .spawn();
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = normalized;
     }

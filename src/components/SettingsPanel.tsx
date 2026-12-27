@@ -33,6 +33,8 @@ import type {
 
 const MAX_ROLLBACK_VERSIONS = 2;
 const DEFAULT_REPO_SLUG = "HrithikkShinde/streamer-kit-plus";
+const IS_LINUX =
+  typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent);
 
 let settingsCache: AppGlobalSettings | null = null;
 let hwMicCache: HwMicStatus | null = null;
@@ -892,13 +894,21 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
             />
             <SettingRow
               title="Minimize (—) hides to System Tray"
-              hint="Tucks app off Taskbar when minimized; click tray icon to restore."
+              hint={
+                IS_LINUX
+                  ? "Tucks app to tray when minimized (Wayland compositors may keep taskbar entry)."
+                  : "Tucks app off Taskbar when minimized; click tray icon to restore."
+              }
               checked={cfg.minimize_to_tray}
               onChange={(v) => pushCfg({ ...cfg, minimize_to_tray: v })}
             />
             <SettingRow
               title="Always hide from Taskbar"
-              hint="Pure tray utility mode even while window is open."
+              hint={
+                IS_LINUX
+                  ? "Pure tray utility mode (supported on X11; ignored by Wayland compositors)."
+                  : "Pure tray utility mode even while window is open."
+              }
               checked={cfg.always_hide_from_taskbar}
               onChange={(v) => pushCfg({ ...cfg, always_hide_from_taskbar: v })}
             />
@@ -910,8 +920,12 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
             />
             <SettingRow
               icon={<Power className="w-3.5 h-3.5 text-emerald-400" />}
-              title="Launch automatically with Windows"
-              hint="Registers StreamerKit.exe at boot (CurrentVersion\\Run)."
+              title={IS_LINUX ? "Launch automatically at login" : "Launch automatically with Windows"}
+              hint={
+                IS_LINUX
+                  ? "Writes XDG autostart entry (~/.config/autostart/streamer-kit.desktop)."
+                  : "Registers StreamerKit.exe at boot (CurrentVersion\\Run)."
+              }
               checked={cfg.launch_at_startup}
               onChange={(v) => pushCfg({ ...cfg, launch_at_startup: v })}
             />
@@ -1127,7 +1141,7 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
             <div className="divide-y divide-white/5">
               <SettingRow
                 icon={<Zap className="w-3.5 h-3.5 text-amber-400" />}
-                title="Ultra-Low Latency WASAPI Buffer"
+                title={IS_LINUX ? "Ultra-Low Latency PipeWire Buffer" : "Ultra-Low Latency WASAPI Buffer"}
                 hint="Tight adaptive cushion with Silence-Snap; disable for extra headroom under heavy load."
                 checked={cfg.ultra_low_latency}
                 onChange={(v) => pushCfg({ ...cfg, ultra_low_latency: v })}
@@ -1135,7 +1149,11 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
               <SettingRow
                 icon={<RefreshCw className="w-3.5 h-3.5 text-cyan-400" />}
                 title="USB Unplug Hardware Auto-Reconnect"
-                hint="Reconnects only if Windows reports your physical USB mic unplugged."
+                hint={
+                  IS_LINUX
+                    ? "Reconnects automatically if PipeWire/PulseAudio reports your USB mic unplugged."
+                    : "Reconnects only if Windows reports your physical USB mic unplugged."
+                }
                 checked={cfg.auto_recover_audio ?? false}
                 onChange={(v) => pushCfg({ ...cfg, auto_recover_audio: v })}
               />
@@ -1172,18 +1190,33 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
               >
                 <span className="inline-flex items-center gap-1 font-medium">
                   {showVbCableTip ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                  VB-CABLE Pro Tip (cut factory 149 ms buffer)
+                  {IS_LINUX
+                    ? "Linux PipeWire Tip (Low System Volume / Pro Audio)"
+                    : "VB-CABLE Pro Tip (cut factory 149 ms buffer)"}
                 </span>
                 <ExternalLink className="w-3 h-3 text-zinc-500 flex-shrink-0" />
               </button>
               {showVbCableTip && (
                 <div className="pt-1.5 mt-1.5 border-t border-white/5 text-zinc-400 leading-relaxed">
-                  Run{" "}
-                  <span className="font-mono text-zinc-300">
-                    C:\Program Files\VB\CABLE\VBCABLE_ControlPanel.exe
-                  </span>{" "}
-                  as Administrator → Options → Max Latency →{" "}
-                  <strong className="text-emerald-300">1024 smp</strong>.
+                  {IS_LINUX ? (
+                    <>
+                      If all desktop audio sounds quiet, switch your headphones/speakers in{" "}
+                      <strong className="text-zinc-200">System Settings → Sound</strong> from{" "}
+                      <span className="font-mono text-zinc-300">Pro Audio</span> to{" "}
+                      <strong className="text-emerald-300">Analog Stereo Duplex</strong> (or raise
+                      hardware Headphone/Master gain in{" "}
+                      <span className="font-mono text-zinc-300">alsamixer</span>).
+                    </>
+                  ) : (
+                    <>
+                      Run{" "}
+                      <span className="font-mono text-zinc-300">
+                        C:\Program Files\VB\CABLE\VBCABLE_ControlPanel.exe
+                      </span>{" "}
+                      as Administrator → Options → Max Latency →{" "}
+                      <strong className="text-emerald-300">1024 smp</strong>.
+                    </>
+                  )}
                 </div>
               )}
             </div>

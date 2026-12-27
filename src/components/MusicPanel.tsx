@@ -174,7 +174,9 @@ export default function MusicPanel() {
           <div>
             <h2 className="text-lg font-bold">Spotify & YouTube Music Stream Overlay</h2>
             <p className="text-xs text-zinc-400">
-              Native Windows GSMTC capture — zero API keys or browser extensions required
+              {typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent)
+                ? "Native Linux MPRIS D-Bus capture — zero API keys or browser extensions required"
+                : "Native Windows GSMTC capture — zero API keys or browser extensions required"}
             </p>
           </div>
         </div>
