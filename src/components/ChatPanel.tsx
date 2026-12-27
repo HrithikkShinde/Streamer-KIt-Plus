@@ -708,7 +708,7 @@ export default function ChatPanel() {
                       Invisible to Meld / OBS Capture
                       <InfoBadge
                         title="Stream-Invisible (WDA_EXCLUDEFROMCAPTURE)"
-                        summary="Visible on your physical monitor, 100% invisible to Meld Studio, OBS Display Capture, and Discord screen-shares."
+                        summary="Visible on your physical monitor, 100% invisible to Meld Studio, OBS Display Capture, and Discord screen-shares on Windows. On Linux Wayland, use OBS Window/Game Capture or the built-in OBS Browser Source to keep chat off-stream."
                       />
                     </span>
                     <input

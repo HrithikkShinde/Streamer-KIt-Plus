@@ -1620,6 +1620,7 @@ fn apply_overlay_visibility_internal(
             }
             #[cfg(not(windows))]
             {
+                let _ = hide_cap;
                 win.show().map_err(|e| e.to_string())?;
                 win.set_always_on_top(true).map_err(|e| e.to_string())?;
                 let _ = win.set_ignore_cursor_events(clickthrough);
@@ -1650,6 +1651,8 @@ fn apply_overlay_clickthrough_internal(
         }
         (ov.hide_from_capture, should_show)
     };
+    #[cfg(not(windows))]
+    let _ = hide_cap;
 
     if let Some(win) = app.get_webview_window("chat-overlay") {
         // Save new bounds whenever user finishes moving/resizing and locks the HUD!

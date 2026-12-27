@@ -2578,12 +2578,15 @@ pub fn parse_pactl_sink_inputs(stdout: &str) -> Vec<PulseSinkInputInfo> {
         
         // Start of new sink input block
         if let Some(rest) = trimmed.strip_prefix("Sink Input #") {
-            // Save previous block if complete
+            // Save previous block if complete (allow pid=0 for Flatpak/sandboxed apps with a name/binary)
             if let Some(idx) = current_index {
-                if let Some(pid) = current_pid {
+                let has_identity = current_pid.is_some()
+                    || !current_binary.is_empty()
+                    || !current_app_name.is_empty();
+                if has_identity {
                     result.push(PulseSinkInputInfo {
                         index: idx,
-                        pid,
+                        pid: current_pid.unwrap_or(0),
                         binary: current_binary.clone(),
                         app_name: current_app_name.clone(),
                         corked: current_corked,
@@ -2613,12 +2616,14 @@ pub fn parse_pactl_sink_inputs(stdout: &str) -> Vec<PulseSinkInputInfo> {
         }
     }
 
-    // Save final block if complete
+    // Save final block if complete (allow pid=0 for Flatpak/sandboxed apps with a name/binary)
     if let Some(idx) = current_index {
-        if let Some(pid) = current_pid {
+        let has_identity =
+            current_pid.is_some() || !current_binary.is_empty() || !current_app_name.is_empty();
+        if has_identity {
             result.push(PulseSinkInputInfo {
                 index: idx,
-                pid,
+                pid: current_pid.unwrap_or(0),
                 binary: current_binary,
                 app_name: current_app_name,
                 corked: current_corked,
@@ -2627,6 +2632,47 @@ pub fn parse_pactl_sink_inputs(stdout: &str) -> Vec<PulseSinkInputInfo> {
     }
 
     result
+}
+
+/// Selects the target PipeWire/PulseAudio sink for an app strip under Dual-Mix VOD Split:
+/// apps excluded from stream (`stream_muted`) or excluded from VOD (`!vod_enabled`) stay on
+/// `default_sink` (headphones only), while stream-enabled apps route to `stream_mix_sink`.
+pub fn pick_linux_vod_target_sink<'a>(
+    stream_muted: bool,
+    vod_enabled: bool,
+    stream_mix_sink: &'a str,
+    default_sink: &'a str,
+) -> &'a str {
+    let mix = stream_mix_sink.trim();
+    if !stream_muted && vod_enabled && !mix.is_empty() {
+        mix
+    } else {
+        default_sink.trim()
+    }
+}
+
+/// Safely moves a PipeWire/PulseAudio sink-input to a validated sink name (zero `sh -c`).
+#[cfg(target_os = "linux")]
+pub fn move_linux_sink_input(index: u32, sink_name: &str) -> Result<(), String> {
+    let sink = sink_name.trim();
+    if sink.is_empty()
+        || sink.len() > 128
+        || !sink
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '@'))
+    {
+        return Err("Invalid PulseAudio/PipeWire target sink name.".into());
+    }
+    let out = std::process::Command::new("pactl")
+        .env("LC_ALL", "C")
+        .args(["move-sink-input", &index.to_string(), sink])
+        .output()
+        .map_err(|e| format!("Failed to invoke pactl move-sink-input: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
 }
 
 /// Converts a scalar volume (0.0..=1.5) to PulseAudio percentage (0..=150).
@@ -3306,17 +3352,63 @@ Sink Input #garbage_line
         assert_eq!(db_0, 100); // 0 dB = 100%
         
         let db_minus60 = db_to_pactl_pct(-60.0);
-        assert!(db_minus60 >= 1 && db_minus60 <= 100); // very quiet
-        
+        assert!((1..=100).contains(&db_minus60)); // very quiet
+
         let db_nan = db_to_pactl_pct(f32::NAN);
         assert_eq!(db_nan, 100); // non-finite -> 100
-        
+
         let db_inf = db_to_pactl_pct(f32::INFINITY);
         assert_eq!(db_inf, 100); // non-finite -> 100
-        
+
         // Clamping: dB below -60 or above 0 are clamped
         let db_minus90 = db_to_pactl_pct(-90.0);
-        assert!(db_minus90 >= 1 && db_minus90 <= 100); // clamped to -60 dB range
+        assert!((1..=100).contains(&db_minus90)); // clamped to -60 dB range
+    }
+
+    #[test]
+    fn parse_pactl_sink_inputs_preserves_flatpak_apps_without_pid() {
+        let pactl_output = r#"
+Sink Input #99
+    Corked: no
+    Properties:
+        application.name = "Spotify"
+        application.process.binary = "spotify"
+Sink Input #100
+    Corked: no
+    Properties:
+"#;
+        let entries = parse_pactl_sink_inputs(pactl_output);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].index, 99);
+        assert_eq!(entries[0].pid, 0);
+        assert_eq!(entries[0].app_name, "Spotify");
+        assert_eq!(entries[0].binary, "spotify");
+    }
+
+    #[test]
+    fn linux_vod_target_sink_and_move_input_validation() {
+        assert_eq!(
+            pick_linux_vod_target_sink(false, true, "streamer_kit_stream_mix", "@DEFAULT_SINK@"),
+            "streamer_kit_stream_mix"
+        );
+        assert_eq!(
+            pick_linux_vod_target_sink(true, true, "streamer_kit_stream_mix", "@DEFAULT_SINK@"),
+            "@DEFAULT_SINK@"
+        );
+        assert_eq!(
+            pick_linux_vod_target_sink(false, false, "streamer_kit_stream_mix", "@DEFAULT_SINK@"),
+            "@DEFAULT_SINK@"
+        );
+        assert_eq!(
+            pick_linux_vod_target_sink(false, true, "   ", "@DEFAULT_SINK@"),
+            "@DEFAULT_SINK@"
+        );
+        #[cfg(target_os = "linux")]
+        {
+            assert!(move_linux_sink_input(1, "").is_err());
+            assert!(move_linux_sink_input(1, "sink; rm -rf /").is_err());
+            assert!(move_linux_sink_input(1, "sink with spaces").is_err());
+        }
     }
 }
 

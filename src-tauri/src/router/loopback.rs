@@ -3,9 +3,11 @@
 
 use std::collections::VecDeque;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
+#[cfg(windows)]
+use std::sync::atomic::AtomicU32;
 
 pub struct ProcessAudioTap {
     pub stereo_ring: Arc<Mutex<VecDeque<(f32, f32)>>>,

@@ -1290,11 +1290,7 @@ pub fn run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, Strin
             Err("Driver installation failed, was cancelled, or requires Administrator approval.".into())
         }
     }
-    #[cfg(target_os = "linux")]
-    {
-        run_bundled_driver_provisioner(&safe_desc)
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(windows))]
     {
         let _ = safe_desc;
         Err("Only supported on Windows and Linux".into())
