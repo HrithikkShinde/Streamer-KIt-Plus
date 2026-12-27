@@ -24,9 +24,11 @@ Native, universal Linux port of Streamer Kit (Tauri v2 + Rust + React 18) with P
 - Output boost is software-side only: PipeWire float gain, clamped 100–130, auto-reset on exit; directional imaging untouched.
 - Startup work inside `.setup()` must not use `tokio::task::spawn_blocking` — the setup closure runs on the GTK main thread with no Tokio reactor entered; use `std::thread::spawn` (task 017).
 - `CARGO_INCREMENTAL=0` recommended on NTFS mounts.
+- Voice gate `sustained_close_vocal` guard requires `hysteresis_open` and frame > adaptive_start +8 dB AND > post_floor +16 dB — never false-opens from silence, drops on quiet tail (task 018).
 
-## Done (latest: task 017 startup reactor-panic fix)
-- **Task 017:** `lib.rs` startup Linux output-boost re-apply changed from `tokio::task::spawn_blocking` to `std::thread::spawn` inside `.setup()`; fixes the immediate startup panic ("there is no reactor running, must be called from the context of a Tokio 1.x runtime") whenever `linux_output_boost_enabled` was true. Gate: cargo test 58/58 pass.
+## Done (latest: task 018 sustained loud vocal guard)
+- **Task 018:** `evaluate_voice_gate_frame` adds `sustained_close_vocal` continuation path so sustained loud vowels / screaming stay open even when AI VAD/LSNR adapts to ~0 after 1.3s; gate still never opens from silence and drops promptly on quiet room tail. Gate: cargo test 59/59 pass.
+- Task 017: `lib.rs` startup reactor-panic fix (`std::thread::spawn` instead of `tokio::task::spawn_blocking` in `.setup()`).
 - Task 016: removed hardcoded `* 2.0` (+6 dB) pre-DSP gain in the Linux capture loop; added `alsa-utils` + `xdotool` to deb depends; CI deletes stale bundles before build.
 - Task 015: Linux "FPS-Safe Output Volume Boost" end-to-end (Rust settings+clamp+apply, lib.rs wiring, `unlock_linux_hardware_amp` command, SettingsPanel UI).
 - Task 014: docs overhaul (README + USER_GUIDE dual-platform).
