@@ -2818,18 +2818,20 @@ impl MicEngine {
                         std::env::set_var("PULSE_SOURCE", &node);
                     }
                 }
-                let pulse_bridge = host
-                    .input_devices()
-                    .ok()
-                    .and_then(|mut ds| {
-                        ds.find(|d| {
-                            matches!(
-                                d.name().ok().as_deref(),
-                                Some("pulse") | Some("pipewire") | Some("default")
-                            )
-                        })
-                    })
-                    .or_else(|| host.default_input_device());
+                let pick_linux_input = || {
+                    let devs: Vec<cpal::Device> =
+                        host.input_devices().ok().map(|d| d.collect()).unwrap_or_default();
+                    for target in ["pulse", "pipewire", "default"] {
+                        if let Some(d) = devs
+                            .iter()
+                            .find(|d| d.name().ok().as_deref() == Some(target))
+                        {
+                            return Some(d.clone());
+                        }
+                    }
+                    host.default_input_device()
+                };
+                let pulse_bridge = pick_linux_input();
                 let label = input_name
                     .clone()
                     .filter(|s| !s.trim().is_empty())
@@ -2862,11 +2864,35 @@ impl MicEngine {
                 return;
             };
 
-            let in_cfg = match in_dev.default_input_config() {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = ready_tx.send(Err(format!("Input config error: {e}")));
-                    return;
+            let in_cfg = {
+                #[cfg(target_os = "linux")]
+                {
+                    // Prefer PipeWire's native 48 kHz F32 config to avoid 44.1 <-> 48 kHz resampling jitter
+                    let preferred_48k = in_dev.supported_input_configs().ok().and_then(|cfgs| {
+                        cfgs.filter(|r| {
+                            r.min_sample_rate().0 <= 48_000 && r.max_sample_rate().0 >= 48_000
+                        })
+                        .find(|r| r.sample_format() == SampleFormat::F32)
+                        .map(|r| r.with_sample_rate(cpal::SampleRate(48_000)))
+                    });
+                    match preferred_48k {
+                        Some(c) => c,
+                        None => match in_dev.default_input_config() {
+                            Ok(c) => c,
+                            Err(e) => {
+                                let _ = ready_tx.send(Err(format!("Input config error: {e}")));
+                                return;
+                            }
+                        },
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                match in_dev.default_input_config() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(format!("Input config error: {e}")));
+                        return;
+                    }
                 }
             };
 
@@ -2890,17 +2916,19 @@ impl MicEngine {
                         if let Some(node) = Self::resolve_linux_pulse_node("sinks", out_name) {
                             std::env::set_var("PULSE_SINK", &node);
                         }
-                        host.output_devices()
-                            .ok()
-                            .and_then(|mut ds| {
-                                ds.find(|d| {
-                                    matches!(
-                                        d.name().ok().as_deref(),
-                                        Some("pulse") | Some("pipewire") | Some("default")
-                                    )
-                                })
-                            })
-                            .or_else(|| host.default_output_device())
+                        let devs: Vec<cpal::Device> =
+                            host.output_devices().ok().map(|d| d.collect()).unwrap_or_default();
+                        let mut picked = None;
+                        for target in ["pulse", "pipewire", "default"] {
+                            if let Some(d) = devs
+                                .iter()
+                                .find(|d| d.name().ok().as_deref() == Some(target))
+                            {
+                                picked = Some(d.clone());
+                                break;
+                            }
+                        }
+                        picked.or_else(|| host.default_output_device())
                     }
                     #[cfg(not(target_os = "linux"))]
                     {
@@ -2910,14 +2938,33 @@ impl MicEngine {
                     }
                 };
                 match out_dev {
-                    Some(dev) => match dev.default_output_config() {
-                        Ok(cfg) => Some((dev, cfg, out_name.to_string())),
-                        Err(e) => {
-                            let _ = ready_tx
-                                .send(Err(format!("Failed to open output '{out_name}': {e}")));
-                            return;
+                    Some(dev) => {
+                        #[cfg(target_os = "linux")]
+                        let chosen_out_cfg = dev
+                            .supported_output_configs()
+                            .ok()
+                            .and_then(|cfgs| {
+                                cfgs.filter(|r| {
+                                    r.min_sample_rate().0 <= 48_000
+                                        && r.max_sample_rate().0 >= 48_000
+                                })
+                                .find(|r| r.sample_format() == SampleFormat::F32)
+                                .map(|r| r.with_sample_rate(cpal::SampleRate(48_000)))
+                            })
+                            .map(Ok)
+                            .unwrap_or_else(|| dev.default_output_config());
+                        #[cfg(not(target_os = "linux"))]
+                        let chosen_out_cfg = dev.default_output_config();
+
+                        match chosen_out_cfg {
+                            Ok(cfg) => Some((dev, cfg, out_name.to_string())),
+                            Err(e) => {
+                                let _ = ready_tx
+                                    .send(Err(format!("Failed to open output '{out_name}': {e}")));
+                                return;
+                            }
                         }
-                    },
+                    }
                     None => {
                         let _ = ready_tx.send(Err(format!("Output device '{out_name}' not found")));
                         return;
@@ -3299,12 +3346,22 @@ impl MicEngine {
                 q.resize(prefill, 0.0);
             }
 
-            // CRITICAL FIX: ALWAYS use WASAPI's native double/triple-buffered shared-mode BufferSize::Default!
-            // Passing BufferSize::Fixed(240..480) forced hnsBufferDuration == 10ms (single-buffered DMA race
-            // with audiodg.exe), which caused continuous static AND dropped STFT frames while speaking!
+            // On Windows WASAPI, ALWAYS use BufferSize::Default (double/triple-buffered shared mode).
+            // On Linux ALSA-Pulse/PipeWire, BufferSize::Default can pull oversized uneven bursts (>25ms)
+            // that drain our 24ms ring cushion, so use a steady 10ms fixed period (480 frames @ 48 kHz).
             let make_stream_cfg =
                 |sup: &cpal::SupportedStreamConfig, _use_fixed: bool| -> cpal::StreamConfig {
-                    sup.clone().into()
+                    #[cfg(target_os = "linux")]
+                    {
+                        let mut cfg: cpal::StreamConfig = sup.clone().into();
+                        let frames_10ms = (cfg.sample_rate.0 / 100).clamp(240, 960);
+                        cfg.buffer_size = cpal::BufferSize::Fixed(frames_10ms);
+                        cfg
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        sup.clone().into()
+                    }
                 };
 
             let want_low_lat = low_lat_flag.load(Ordering::Relaxed);
