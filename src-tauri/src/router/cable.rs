@@ -15,6 +15,32 @@ pub struct OutputCableOption {
     pub is_headset: bool,
 }
 
+pub fn is_16ch_aux_pin(name: &str) -> bool {
+    let low = name.to_lowercase();
+    low.contains("16ch") || low.contains("16 ch")
+}
+
+/// Returns `true` for VB-Audio Virtual Cable / Global Mic virtual cable endpoints
+/// (excluding the 16ch auxiliary pin and excluding Stream Audio / Hi-Fi Cable).
+pub fn is_mic_virtual_cable_name(name: &str) -> bool {
+    let low = name.trim().to_lowercase();
+    if low.is_empty() || is_16ch_aux_pin(&low) {
+        return false;
+    }
+    if low.contains("hi-fi")
+        || low.contains("hifi")
+        || low.contains("stream audio")
+        || low.contains("stream mix")
+        || low.contains("(streamer kit)")
+    {
+        return false;
+    }
+    low.contains("streamer kit mic")
+        || low.contains("vb-audio virtual cable")
+        || low.contains("cable input")
+        || low.contains("cable output")
+}
+
 pub fn is_virtual_cable_device_name(name: &str) -> bool {
     let low = name.to_lowercase();
     low.contains("hi-fi")
@@ -29,14 +55,15 @@ pub fn is_virtual_cable_device_name(name: &str) -> bool {
 
 /// Returns `true` ONLY for Stream Audio / Hi-Fi Cable endpoints that should never hijack
 /// Windows Default Recording (Input). Returns `false` for physical microphones AND for
-/// `CABLE Output (VB-Audio Virtual Cable)` (which users may intentionally set as their default mic).
+/// Global Mic / `CABLE Output (VB-Audio Virtual Cable)` (which users may intentionally set as their default mic).
 pub fn is_stream_cable_capture_hijack(device_name: &str) -> bool {
     let low = device_name.trim().to_lowercase();
-    if low.is_empty() {
+    if low.is_empty() || is_mic_virtual_cable_name(&low) {
         return false;
     }
     low.contains("stream audio")
-        || low.contains("streamer kit")
+        || low.contains("(streamer kit)")
+        || low.contains("(streamer kit stream)")
         || low.contains("hi-fi cable")
         || low.contains("hifi cable")
         || low.contains("vb-audio hi-fi")
@@ -487,10 +514,13 @@ mod win_policy {
     ) -> Vec<(IMMDevice, Vec<u16>, String)> {
         let low_sel = selected_name.trim().to_lowercase();
         let driver_family = extract_driver_family(selected_name);
-        let is_hifi_family = low_sel.contains("hi-fi")
-            || low_sel.contains("hifi")
-            || low_sel.contains("streamer kit")
-            || low_sel.contains("stream audio");
+        let is_mic_family = super::is_mic_virtual_cable_name(selected_name);
+        let is_hifi_family = !is_mic_family
+            && (low_sel.contains("hi-fi")
+                || low_sel.contains("hifi")
+                || low_sel.contains("(streamer kit)")
+                || low_sel.contains("(streamer kit stream)")
+                || low_sel.contains("stream audio"));
 
         let mut matched = Vec::new();
 
@@ -513,22 +543,35 @@ mod win_policy {
                     })
                     .unwrap_or_default();
 
+                // Never rename or re-sync the auxiliary 16ch pin of VB-Audio Virtual Cable
+                if super::is_16ch_aux_pin(&friendly) {
+                    continue;
+                }
+
                 let low_f = friendly.to_lowercase();
+                let friendly_is_mic = super::is_mic_virtual_cable_name(&friendly);
                 let matches = if low_sel.is_empty() {
-                    low_f.contains("hi-fi")
-                        || low_f.contains("hifi")
-                        || low_f.contains("streamer kit")
-                        || low_f.contains("stream audio")
+                    !friendly_is_mic
+                        && (low_f.contains("hi-fi")
+                            || low_f.contains("hifi")
+                            || low_f.contains("(streamer kit)")
+                            || low_f.contains("(streamer kit stream)")
+                            || low_f.contains("stream audio"))
+                } else if is_mic_family {
+                    low_f == low_sel || friendly_is_mic
+                } else if is_hifi_family {
+                    !friendly_is_mic
+                        && (low_f == low_sel
+                            || low_f.contains("hi-fi")
+                            || low_f.contains("hifi")
+                            || low_f.contains("(streamer kit)")
+                            || low_f.contains("(streamer kit stream)")
+                            || low_f.contains("stream audio"))
                 } else {
                     low_f == low_sel
                         || (!driver_family.is_empty()
                             && driver_family != "realtek(r) audio"
                             && low_f.contains(&driver_family))
-                        || (is_hifi_family
-                            && (low_f.contains("hi-fi")
-                                || low_f.contains("hifi")
-                                || low_f.contains("streamer kit")
-                                || low_f.contains("stream audio")))
                 };
 
                 if !matches {
@@ -785,8 +828,10 @@ mod win_policy {
     pub fn rename_endpoints(
         selected_playback_name: &str,
         new_custom_name: &str,
+        adapter_brand: &str,
     ) -> Result<String, String> {
         let clean_label = super::sanitize_cable_label(new_custom_name)?;
+        let clean_brand = super::sanitize_cable_label(adapter_brand)?;
 
         unsafe {
             let _com = ComGuard::init();
@@ -803,7 +848,7 @@ mod win_policy {
                 .encode_utf16()
                 .chain(std::iter::once(0))
                 .collect();
-            let wide_brand: Vec<u16> = "Streamer Kit"
+            let wide_brand: Vec<u16> = clean_brand
                 .encode_utf16()
                 .chain(std::iter::once(0))
                 .collect();
@@ -859,11 +904,11 @@ mod win_policy {
 
             if renamed_count > 0 {
                 // Also ensure both renamed endpoints are locked to matched 48 kHz bit-perfect PCM
-                let renamed_query = format!("{clean_label} (Streamer Kit)");
+                let renamed_query = format!("{clean_label} ({clean_brand})");
                 let _ = sync_cable_endpoints_48k(&renamed_query, false);
                 Ok(format!(
-                    "Renamed {} endpoint(s) to '{}' and verified 48 kHz sync! Select '{}' under Audio Input Device in Meld Studio.",
-                    renamed_count, clean_label, clean_label
+                    "Renamed {} endpoint(s) to '{}' and verified 48 kHz sync!",
+                    renamed_count, renamed_query
                 ))
             } else {
                 Err(
@@ -955,14 +1000,32 @@ pub fn repair_virtual_cable_sync(selected_device_name: &str) -> Result<String, S
 }
 
 /// Renames both Playback and Recording endpoints matching `selected_playback_name`
-/// using Windows `CPolicyConfigClient` (`IPolicyConfig::SetPropertyValue` on `PKEY_Device_DeviceDesc`).
+/// for the Stream Audio cable using `"Streamer Kit"` adapter branding.
 pub fn rename_virtual_cable_endpoints(
     selected_playback_name: &str,
     new_custom_name: &str,
 ) -> Result<String, String> {
     #[cfg(windows)]
     {
-        win_policy::rename_endpoints(selected_playback_name, new_custom_name)
+        win_policy::rename_endpoints(selected_playback_name, new_custom_name, "Streamer Kit")
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (selected_playback_name, new_custom_name);
+        Err("Only supported on Windows".into())
+    }
+}
+
+/// Renames both Playback and Recording endpoints matching `selected_playback_name`
+/// for the Global Mic cable using `"Streamer Kit Mic"` adapter branding so it never collides
+/// with `Stream Audio (Streamer Kit)`.
+pub fn rename_mic_cable_endpoints(
+    selected_playback_name: &str,
+    new_custom_name: &str,
+) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        win_policy::rename_endpoints(selected_playback_name, new_custom_name, "Streamer Kit Mic")
     }
     #[cfg(not(windows))]
     {
@@ -1234,9 +1297,90 @@ pub fn run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, Strin
     }
 }
 
+/// Runs the bundled `drivers/install_mic_driver.ps1` provisioner silently to install, pre-rename,
+/// and lock the WHQL Global Mic virtual cable (`Global Mic (Streamer Kit Mic)`) to 48 kHz stereo
+/// while preserving Default Headphones & Physical Mic.
+pub fn run_bundled_mic_driver_provisioner(custom_desc: &str) -> Result<String, String> {
+    let safe_desc = sanitize_cable_label(custom_desc)?;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+
+        let script = exe_dir.join("drivers").join("install_mic_driver.ps1");
+        if !script.exists() {
+            return Err(format!(
+                "Bundled Global Mic driver script not found at {}",
+                script.display()
+            ));
+        }
+
+        let status = std::process::Command::new(system32_binary(
+            r"WindowsPowerShell\v1.0\powershell.exe",
+        ))
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                &script.to_string_lossy(),
+                "-CustomDesc",
+                &safe_desc,
+                "-CustomAdapter",
+                "Streamer Kit Mic",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| format!("Failed to launch Global Mic driver provisioner: {e}"))?;
+
+        if status.success() {
+            Ok(format!(
+                "Installed, synced to 48 kHz, and named '{} (Streamer Kit Mic)'! Select it as your Microphone in Discord, OBS, Meld Studio, or games.",
+                safe_desc
+            ))
+        } else {
+            Err("Global Mic driver installation failed, was cancelled, or requires Administrator approval (if Windows deferred driver activation, restart PC once).".into())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = safe_desc;
+        Err("Only supported on Windows".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aux_16ch_pin_detector_matches_both_variants() {
+        assert!(is_16ch_aux_pin("CABLE In 16 Ch (VB-Audio Virtual Cable)"));
+        assert!(is_16ch_aux_pin("CABLE In 16ch (VB-Audio Virtual Cable)"));
+        assert!(!is_16ch_aux_pin("CABLE Input (VB-Audio Virtual Cable)"));
+        assert!(!is_16ch_aux_pin("Global Mic (Streamer Kit Mic)"));
+    }
+
+    #[test]
+    fn mic_virtual_cable_detector_excludes_stream_cable_and_16ch() {
+        assert!(is_mic_virtual_cable_name("Global Mic (Streamer Kit Mic)"));
+        assert!(is_mic_virtual_cable_name("AI Mic (Streamer Kit Mic)"));
+        assert!(is_mic_virtual_cable_name("CABLE Input (VB-Audio Virtual Cable)"));
+        assert!(is_mic_virtual_cable_name("CABLE Output (VB-Audio Virtual Cable)"));
+
+        assert!(!is_mic_virtual_cable_name("Stream Audio (Streamer Kit)"));
+        assert!(!is_mic_virtual_cable_name("Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)"));
+        assert!(!is_mic_virtual_cable_name("CABLE In 16 Ch (VB-Audio Virtual Cable)"));
+        assert!(!is_mic_virtual_cable_name("Microphone (3- USB PnP Audio Device)"));
+    }
 
     #[test]
     fn stream_cable_capture_hijack_detector_matches_only_stream_cable() {
@@ -1249,6 +1393,8 @@ mod tests {
         assert!(!is_stream_cable_capture_hijack("Microphone (3- USB PnP Audio Device)"));
         assert!(!is_stream_cable_capture_hijack("Microphone (NVIDIA Broadcast)"));
         assert!(!is_stream_cable_capture_hijack("CABLE Output (VB-Audio Virtual Cable)"));
+        assert!(!is_stream_cable_capture_hijack("Global Mic (Streamer Kit Mic)"));
+        assert!(!is_stream_cable_capture_hijack("AI Mic (Streamer Kit Mic)"));
         assert!(!is_stream_cable_capture_hijack(""));
         assert!(!is_stream_cable_capture_hijack("   "));
     }
@@ -1277,10 +1423,10 @@ mod tests {
         assert_eq!(pick_restore_capture_target_index(None, &devices), Some(2));
         assert_eq!(pick_restore_capture_target_index(Some(""), &devices), Some(2));
 
-        // 4. When no physical mic exists, fall back to CABLE Output
+        // 4. When no physical mic exists, fall back to CABLE Output / Global Mic
         let virtual_only = vec![
             "Stream Audio (VB-Audio Hi-Fi Cable)".to_string(),
-            "CABLE Output (VB-Audio Virtual Cable)".to_string(),
+            "Global Mic (Streamer Kit Mic)".to_string(),
         ];
         assert_eq!(pick_restore_capture_target_index(None, &virtual_only), Some(1));
 

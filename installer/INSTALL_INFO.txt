@@ -1,14 +1,16 @@
 Welcome to Streamer Kit!
 
-Before installing, here is a quick guide to how Streamer Kit's virtual audio cables work:
+Before installing, here is a quick guide to how Streamer Kit's two dedicated virtual audio cables work:
 
-1. AI Mic Cable (VB-Audio Virtual Cable)
-   - Carries your noise-cancelled, studio-processed microphone voice into Discord, OBS, Meld Studio, and games.
-   - If you don't already have VB-Audio Virtual Cable installed, you can install it from vb-audio.com/Cable/ at any time.
+1. Global Mic Cable (Global Mic - Streamer Kit Mic)
+   - Bundled right inside this installer and enabled by default on fresh installs.
+   - Carries your AI noise-cancelled, studio-processed microphone voice into Discord, OBS, Meld Studio, and games.
+   - You can rename or control it anytime from the AI Mic tab inside Streamer Kit.
 
 2. Stream Audio Cable (Stream Audio - Streamer Kit)
    - Bundled right inside this installer and enabled by default on fresh installs.
-   - Carries your separated Stream Mix (Game, Music, Chat, Browser) into OBS or Meld Studio without colliding with your AI Mic.
+   - Carries your separated Stream Mix (Game, Music, Chat, Browser) into OBS or Meld Studio without ever colliding with your Global Mic.
+   - You can rename, sync, or switch routing anytime from the Audio Router tab.
    - Your default headphones/headset and physical mic are kept untouched.
 
 Already have Streamer Kit or virtual cables installed?

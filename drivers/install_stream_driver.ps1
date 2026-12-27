@@ -1,4 +1,4 @@
-﻿# Streamer Kit — Bundled WHQL Stream Audio Virtual Driver Silent Installer, Auto-Renamer & Bit-Perfect 48 kHz Syncer
+# Streamer Kit — Bundled WHQL Stream Audio Virtual Driver Silent Installer, Auto-Renamer & Bit-Perfect 48 kHz Syncer
 # Safe to bundle and invoke from NSIS / InnoSetup / WiX installers or first-run provisioning.
 param(
     [Alias("CustomName")]
@@ -359,7 +359,9 @@ function Find-HiFiCableEndpoints {
                 $p = Get-ItemProperty $propPath -ErrorAction SilentlyContinue
                 $drv = "$($p.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6')"
                 $dsc = "$($p.'{a45c254e-df1c-4efd-8020-67d146a850e0},2')"
-                if ($drv -match "VB-Audio Hi-Fi|Hi-Fi Cable|Streamer Kit" -or $dsc -match "Hi-Fi Cable") {
+                if ($drv -match "Virtual Cable|^Streamer Kit Mic$") { return }
+                if ($dsc -match "^CABLE (Input|Output|In 16)") { return }
+                if ($drv -match "VB-Audio Hi-Fi|Hi-Fi Cable|^Streamer Kit$|^Streamer Kit Stream$" -or $dsc -match "Hi-Fi Cable") {
                     $found.Add("{$prefix}.$guidName")
                 }
             }

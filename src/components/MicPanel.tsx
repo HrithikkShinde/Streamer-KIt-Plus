@@ -17,6 +17,9 @@ import {
   Wrench,
   Activity,
   RefreshCw,
+  Tag,
+  Cable,
+  ExternalLink,
 } from "lucide-react";
 import { biquadMagDb } from "../utils/eqMath";
 import type {
@@ -45,6 +48,40 @@ const DOT_COLORS = [
 const GRAPH_FREQS = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
 const LOG_MIN = Math.log10(18);
 const LOG_MAX = Math.log10(22000);
+
+function isDedicatedMicCableName(name: string): boolean {
+  const low = name.trim().toLowerCase();
+  if (!low || low.includes("16ch") || low.includes("16 ch")) return false;
+  if (
+    low.includes("hi-fi") ||
+    low.includes("hifi") ||
+    low.includes("stream audio") ||
+    low.includes("stream mix") ||
+    low.includes("(streamer kit)") ||
+    low.includes("(streamer kit stream)")
+  ) {
+    return false;
+  }
+  return (
+    low.includes("streamer kit mic") ||
+    low.includes("vb-audio virtual cable") ||
+    low.includes("cable input") ||
+    low.includes("cable output")
+  );
+}
+
+function isStreamAudioCableName(name: string): boolean {
+  const low = name.trim().toLowerCase();
+  if (!low || isDedicatedMicCableName(low)) return false;
+  return (
+    low.includes("stream audio") ||
+    low.includes("stream mix") ||
+    low.includes("hi-fi") ||
+    low.includes("hifi") ||
+    low.includes("(streamer kit)") ||
+    low.includes("(streamer kit stream)")
+  );
+}
 
 function freqToX(freq: number, width: number) {
   const f = Math.max(18, Math.min(22000, freq));
@@ -268,6 +305,10 @@ export default function MicPanel() {
   const [hwMic, setHwMic] = useState<HwMicStatus | null>(null);
   const [repairingCable, setRepairingCable] = useState(false);
   const [cableRepairNote, setCableRepairNote] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [micCableDrawerOpen, setMicCableDrawerOpen] = useState(false);
+  const [micCableLabelInput, setMicCableLabelInput] = useState("Global Mic");
+  const [provisioningMicDriver, setProvisioningMicDriver] = useState(false);
+  const [renamingMicCable, setRenamingMicCable] = useState(false);
   const [resyncingAudio, setResyncingAudio] = useState(false);
   const [togglingRun, setTogglingRun] = useState(false);
   const [togglingMonitor, setTogglingMonitor] = useState(false);
@@ -342,7 +383,7 @@ export default function MicPanel() {
       } else if (profOut && outs.some((d) => d.name === profOut)) {
         resolvedOut = profOut;
       } else {
-        const vb = outs.find((d) => d.name.toLowerCase().includes("cable input"));
+        const vb = outs.find((d) => isDedicatedMicCableName(d.name));
         if (vb) resolvedOut = vb.name;
       }
       setSelectedOutput(resolvedOut);
@@ -677,14 +718,149 @@ export default function MicPanel() {
     }
   };
 
+  const dedicatedMicCable = useMemo(
+    () => outputs.find((d) => isDedicatedMicCableName(d.name)) ?? null,
+    [outputs]
+  );
+
   const isVirtualCableSelected =
     selectedOutput !== "None (Metering Only)" &&
     /(hi-fi|hifi|stream audio|streamer kit|stream mix|vb-audio|cable|virtual)/i.test(
       selectedOutput
     );
 
+  const micUsingStreamCable =
+    selectedOutput !== "None (Metering Only)" && isStreamAudioCableName(selectedOutput);
+
+  const handleRescanMicDevices = async () => {
+    try {
+      const [ins, outs] = await invoke<[AudioDeviceInfo[], AudioDeviceInfo[]]>("list_audio_devices");
+      setInputs(ins);
+      setOutputs(outs);
+      if (micInitCache) {
+        micInitCache = { ...micInitCache, inputs: ins, outputs: outs };
+      }
+    } catch (e) {
+      setCableRepairNote({ ok: false, msg: String(e) });
+    }
+  };
+
+  const handleInstallMicDriver = async () => {
+    if (provisioningMicDriver) return;
+    setProvisioningMicDriver(true);
+    setCableRepairNote(null);
+    setError(null);
+    const label = micCableLabelInput.trim() || "Global Mic";
+    const wasRunning = meters.running;
+    try {
+      const [ins, outs] = await invoke<[AudioDeviceInfo[], AudioDeviceInfo[]]>(
+        "install_bundled_mic_driver",
+        { customName: label }
+      );
+      setInputs(ins);
+      setOutputs(outs);
+      const installedCable = outs.find((d) => isDedicatedMicCableName(d.name));
+      let nextOut = selectedOutput;
+      if (installedCable) {
+        nextOut = installedCable.name;
+        setSelectedOutput(nextOut);
+        persistPrefs(selectedInput, nextOut, autoStartMic, favorites);
+        if (wasRunning) {
+          await invoke("start_mic_engine", {
+            inputDevice: selectedInput || null,
+            outputDevice: nextOut,
+          });
+        }
+      }
+      if (micInitCache) {
+        micInitCache = {
+          ...micInitCache,
+          inputs: ins,
+          outputs: outs,
+          selectedOutput: nextOut,
+        };
+      }
+      setCableRepairNote({
+        ok: true,
+        msg: installedCable
+          ? `Global Mic cable ready: "${installedCable.name}" (48 kHz synced). Pick it as your Microphone in Discord, OBS, Meld Studio, or games.`
+          : `Global Mic driver provisioned as "${label} (Streamer Kit Mic)". Click Rescan (or reboot once if Windows deferred driver start).`,
+      });
+    } catch (e) {
+      setCableRepairNote({ ok: false, msg: String(e) });
+    } finally {
+      setProvisioningMicDriver(false);
+    }
+  };
+
+  const handleRenameMicCable = async () => {
+    if (renamingMicCable) return;
+    const targetCable = isDedicatedMicCableName(selectedOutput)
+      ? selectedOutput
+      : dedicatedMicCable?.name ?? "";
+    if (!targetCable) {
+      setCableRepairNote({
+        ok: false,
+        msg: "Install the bundled Global Mic virtual cable first before renaming it.",
+      });
+      return;
+    }
+    const nextLabel = micCableLabelInput.trim() || "Global Mic";
+    setRenamingMicCable(true);
+    setCableRepairNote(null);
+    setError(null);
+    const wasRunningOnTarget =
+      meters.running && selectedOutput.toLowerCase() === targetCable.toLowerCase();
+    try {
+      if (wasRunningOnTarget) {
+        await invoke("stop_mic_engine");
+      }
+      const msg = await invoke<string>("rename_mic_cable_windows", {
+        selectedDeviceName: targetCable,
+        newCustomName: nextLabel,
+      });
+      const [ins, outs] = await invoke<[AudioDeviceInfo[], AudioDeviceInfo[]]>("list_audio_devices");
+      setInputs(ins);
+      setOutputs(outs);
+      const renamedCable =
+        outs.find(
+          (d) =>
+            isDedicatedMicCableName(d.name) &&
+            d.name.toLowerCase().includes(nextLabel.toLowerCase())
+        ) ?? outs.find((d) => isDedicatedMicCableName(d.name));
+      let nextOut = selectedOutput;
+      if (renamedCable) {
+        nextOut = renamedCable.name;
+        setSelectedOutput(nextOut);
+        persistPrefs(selectedInput, nextOut, autoStartMic, favorites);
+      }
+      if (wasRunningOnTarget && renamedCable) {
+        await invoke("start_mic_engine", {
+          inputDevice: selectedInput || null,
+          outputDevice: renamedCable.name,
+        });
+      }
+      if (micInitCache) {
+        micInitCache = {
+          ...micInitCache,
+          inputs: ins,
+          outputs: outs,
+          selectedOutput: nextOut,
+        };
+      }
+      setCableRepairNote({ ok: true, msg });
+    } catch (e) {
+      setCableRepairNote({ ok: false, msg: String(e) });
+    } finally {
+      setRenamingMicCable(false);
+    }
+  };
+
   const handleRepairCableSync = async () => {
-    if (!isVirtualCableSelected || repairingCable) return;
+    const targetCable = isVirtualCableSelected
+      ? selectedOutput
+      : dedicatedMicCable?.name ?? "";
+    if (!targetCable || repairingCable) return;
     setRepairingCable(true);
     setCableRepairNote(null);
     setError(null);
@@ -694,12 +870,12 @@ export default function MicPanel() {
         await invoke("stop_mic_engine");
       }
       const msg = await invoke<string>("repair_virtual_cable_audio", {
-        deviceName: selectedOutput,
+        deviceName: targetCable,
       });
       if (wasRunning) {
         await invoke("start_mic_engine", {
           inputDevice: selectedInput || null,
-          outputDevice: selectedOutput,
+          outputDevice: selectedOutput === "None (Metering Only)" ? null : selectedOutput,
         });
       }
       setCableRepairNote({
@@ -921,6 +1097,76 @@ export default function MicPanel() {
 
   return (
     <div className="space-y-4 text-zinc-100">
+      {/* 1-Time Bundled Global Mic Virtual Cable Setup Banner */}
+      {outputs.length > 0 && !dedicatedMicCable && (
+        <div className="bg-indigo-500/15 border border-indigo-400/35 rounded-xl px-4 py-3 flex flex-col gap-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span className="font-bold text-indigo-200">
+                1-Time Global Mic Cable Setup:
+              </span>{" "}
+              <span className="text-zinc-300">
+                Install the bundled{" "}
+                <strong className="text-white">Global Mic (Streamer Kit Mic)</strong> virtual cable
+                so your AI-filtered voice routes cleanly into Discord, OBS, Meld Studio &amp; games
+                without colliding with <strong>Stream Audio (Streamer Kit)</strong>.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={provisioningMicDriver}
+              onClick={handleInstallMicDriver}
+              className="px-3.5 py-1.5 rounded-lg bg-[#5b6ef5] hover:bg-[#4b5ee6] disabled:opacity-60 disabled:cursor-wait font-bold text-white whitespace-nowrap"
+            >
+              {provisioningMicDriver
+                ? "Installing Global Mic Cable..."
+                : "Install Global Mic Cable"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Guard if user accidentally selected the Audio Router's Stream Audio cable for AI Mic */}
+      {micUsingStreamCable && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200">
+          <div>
+            <strong className="text-amber-100">{selectedOutput}</strong> is reserved for your{" "}
+            <strong>Stream Audio Router</strong> mix. Use a separate{" "}
+            <strong>Global Mic (Streamer Kit Mic)</strong> cable so your mic and stream audio stay
+            independently controllable.
+          </div>
+          {dedicatedMicCable ? (
+            <button
+              type="button"
+              onClick={() => {
+                const nextOut = dedicatedMicCable.name;
+                setSelectedOutput(nextOut);
+                persistPrefs(selectedInput, nextOut, autoStartMic, favorites);
+                if (meters.running) {
+                  setError(null);
+                  invoke("start_mic_engine", {
+                    inputDevice: selectedInput || null,
+                    outputDevice: nextOut,
+                  }).catch((err) => setError(String(err)));
+                }
+              }}
+              className="px-3 py-1 rounded-md bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/45 font-bold text-amber-100 whitespace-nowrap"
+            >
+              Switch to {dedicatedMicCable.name}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={provisioningMicDriver}
+              onClick={handleInstallMicDriver}
+              className="px-3 py-1 rounded-md bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/45 font-bold text-amber-100 whitespace-nowrap disabled:opacity-60"
+            >
+              {provisioningMicDriver ? "Installing..." : "Install Global Mic Cable"}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Compact Device, Auto-Start & Engine Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-[#1d2027] border border-white/10 rounded-xl px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -967,7 +1213,7 @@ export default function MicPanel() {
                 }).catch((err) => setError(String(err)));
               }
             }}
-            className="bg-[#14171d] border border-white/10 rounded-md px-2.5 py-1.5 text-xs text-zinc-200 max-w-[215px]"
+            className="bg-[#14171d] border border-white/10 rounded-md px-2.5 py-1.5 text-xs text-zinc-200 max-w-[230px]"
           >
             <option value="None (Metering Only)">Out: Metering Only</option>
             {selectedOutput &&
@@ -975,12 +1221,35 @@ export default function MicPanel() {
               !outputs.some((d) => d.name === selectedOutput) && (
                 <option value={selectedOutput}>Out: {selectedOutput} (Disconnected)</option>
               )}
-            {outputs.map((d) => (
-              <option key={d.name} value={d.name}>
-                Out: {d.name}
-              </option>
-            ))}
+            {outputs.map((d) => {
+              const isMicCable = isDedicatedMicCableName(d.name);
+              const isStreamCable = isStreamAudioCableName(d.name);
+              const label = isMicCable
+                ? `🟢 Out: ${d.name}`
+                : isStreamCable
+                ? `Out: ${d.name} — [Stream Router]`
+                : `Out: ${d.name}`;
+              return (
+                <option key={d.name} value={d.name}>
+                  {label}
+                </option>
+              );
+            })}
           </select>
+
+          <button
+            type="button"
+            onClick={() => setMicCableDrawerOpen((v) => !v)}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] font-semibold border transition ${
+              micCableDrawerOpen
+                ? "bg-[#5b6ef5] border-[#5b6ef5] text-white"
+                : "bg-[#14171d] hover:bg-[#232836] border-white/10 text-zinc-200"
+            }`}
+            title="Install, sync 48 kHz, or custom-rename your Global Mic virtual cable"
+          >
+            <Tag className="w-3 h-3" />
+            Mic Cable Setup
+          </button>
 
           {isVirtualCableSelected && (
             <button
@@ -1047,6 +1316,133 @@ export default function MicPanel() {
           </button>
         </div>
       </div>
+
+      {/* GLOBAL MIC CABLE SETUP & CUSTOM RENAMER DRAWER */}
+      {micCableDrawerOpen && (
+        <div className="bg-[#181b22] border border-indigo-500/30 rounded-xl p-4 space-y-3 text-xs shadow-xl">
+          <div className="flex items-center justify-between border-b border-white/[0.07] pb-2">
+            <div className="flex items-center gap-2">
+              <Cable className="w-4 h-4 text-[#5b6ef5]" />
+              <span className="font-bold text-white">
+                Global Mic Virtual Cable — Setup &amp; Custom Name
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                  dedicatedMicCable
+                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                    : "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                }`}
+              >
+                {dedicatedMicCable ? `Ready: ${dedicatedMicCable.name}` : "Not Installed Yet"}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMicCableDrawerOpen(false)}
+              className="text-zinc-400 hover:text-white p-1"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            <div className="bg-[#11141a] border border-white/[0.07] rounded-xl p-3.5 space-y-2.5">
+              <div className="font-bold text-emerald-300">
+                1. Bundled Global Mic Driver — &ldquo;Global Mic (Streamer Kit Mic)&rdquo;
+              </div>
+              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                Dedicated exclusively for your AI-filtered voice in{" "}
+                <strong className="text-zinc-200">Discord, OBS, Meld Studio &amp; games</strong>.
+                Runs independently alongside{" "}
+                <strong className="text-zinc-200">Stream Audio (Streamer Kit)</strong> (used in
+                Audio Router) and keeps your default headset &amp; physical mic untouched.
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  disabled={provisioningMicDriver}
+                  onClick={handleInstallMicDriver}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 font-bold text-white"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  {provisioningMicDriver
+                    ? "Provisioning..."
+                    : dedicatedMicCable
+                    ? "Re-Verify Driver & Name"
+                    : "Install Global Mic Driver"}
+                </button>
+                <button
+                  type="button"
+                  disabled={repairingCable || (!isVirtualCableSelected && !dedicatedMicCable)}
+                  onClick={handleRepairCableSync}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 font-semibold text-cyan-200 disabled:opacity-50"
+                >
+                  <Wrench className="w-3.5 h-3.5 text-cyan-300" />
+                  {repairingCable ? "Syncing..." : "Fix 48kHz Sync"}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRescanMicDevices}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1a2030] hover:bg-[#232b40] border border-white/10 font-semibold text-zinc-200"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-indigo-400" />
+                  Rescan
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-[#11141a] border border-white/[0.07] rounded-xl p-3.5 space-y-2.5">
+              <div className="font-bold text-cyan-300">
+                2. Custom Name in Windows (Discord / OBS / Games)
+              </div>
+              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                Name your Global Mic virtual cable anything you like so it stands out cleanly under{" "}
+                <strong className="text-zinc-200">Input / Microphone</strong> in every app:
+              </p>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {["Global Mic", "AI Mic", "Studio Mic"].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setMicCableLabelInput(preset)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                      micCableLabelInput === preset
+                        ? "bg-cyan-500/20 border-cyan-400/40 text-cyan-200"
+                        : "bg-white/5 border-white/10 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  value={micCableLabelInput}
+                  onChange={(e) => setMicCableLabelInput(e.target.value)}
+                  placeholder="e.g. Global Mic"
+                  className="flex-1 bg-[#151a25] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white"
+                />
+                <button
+                  type="button"
+                  disabled={renamingMicCable || !dedicatedMicCable}
+                  onClick={handleRenameMicCable}
+                  className="px-3 py-1.5 rounded-lg bg-[#5b6ef5] hover:bg-[#4b5ee6] font-bold text-white whitespace-nowrap disabled:opacity-50"
+                >
+                  {renamingMicCable ? "Renaming..." : "Rename Mic Cable"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => invoke("open_sound_control_panel").catch(() => {})}
+                  className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-zinc-200 whitespace-nowrap"
+                  title="Open classic Windows Sound Control Panel (mmsys.cpl)"
+                >
+                  Sound Panel
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* PHYSICAL PNP MIC WINDOWS SYSTEM VOLUME GUARD (80% SWEET SPOT) */}
       <div className="bg-[#1b1f28] border border-emerald-500/20 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">

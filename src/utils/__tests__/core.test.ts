@@ -809,6 +809,32 @@ describe("Audit regression guards", () => {
       vi.useRealTimers();
     }
   });
+
+  it("provisions and renames Global Mic virtual cable independently from Stream Audio cable", async () => {
+    const rt = getWebSandboxRuntime();
+    const [, outputsAfterInstall] = await rt.invoke<
+      [Array<{ name: string }>, Array<{ name: string }>]
+    >("install_bundled_mic_driver", { customName: "Global Mic" });
+    expect(outputsAfterInstall.some((d) => d.name === "Global Mic (Streamer Kit Mic)")).toBe(true);
+
+    const renameMsg = await rt.invoke<string>("rename_mic_cable_windows", {
+      selectedDeviceName: "Global Mic (Streamer Kit Mic)",
+      newCustomName: "Studio Mic",
+    });
+    expect(renameMsg).toContain("Studio Mic (Streamer Kit Mic)");
+
+    const routerState = await rt.invoke<RouterState>("refresh_audio_router");
+    const micOpt = routerState.cable_options.find(
+      (o) => o.cpal_name === "Studio Mic (Streamer Kit Mic)"
+    );
+    expect(micOpt?.is_mic_cable).toBe(true);
+    expect(micOpt?.is_recommended_cable).toBe(false);
+
+    // Stream Audio cable remains separate and unaffected by Global Mic rename
+    const streamOpt = routerState.cable_options.find((o) => !o.is_mic_cable && !o.is_headset);
+    expect(streamOpt).toBeTruthy();
+    expect(streamOpt?.cpal_name).not.toContain("Streamer Kit Mic");
+  });
 });
 
 

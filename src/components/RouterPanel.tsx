@@ -1506,15 +1506,25 @@ export default function RouterPanel() {
           </div>
 
           {setupMode === "cable" && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            <div className="space-y-3">
+              <div className="bg-[#0d1017] border border-indigo-400/20 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-300">
+                <span>
+                  <strong className="text-indigo-200">Dual-Cable Architecture:</strong>{" "}
+                  <strong className="text-white">Stream Audio (Streamer Kit)</strong> carries your
+                  separated Game / Music / Voice / Browser mix to OBS or Meld Studio, while{" "}
+                  <strong className="text-white">Global Mic (Streamer Kit Mic)</strong> (managed in
+                  the AI Mic tab) carries your voice independently into Discord, OBS &amp; games.
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {/* Step 1: Bundled Pre-Configured Stream Audio Driver */}
               <div className="bg-[#0d1017] border border-white/[0.07] rounded-xl p-3.5 space-y-2.5">
                 <div className="font-bold text-emerald-300">
                   Bundled Driver — &ldquo;Stream Audio (Streamer Kit)&rdquo;
                 </div>
                 <p className="text-[11px] text-zinc-400 leading-relaxed">
-                  Bundled directly inside <span className="font-mono text-zinc-300">drivers/</span> for your installer! Installs silently, keeps your Realtek headphones as Default, and pre-names the device{" "}
-                  <strong className="text-zinc-100">Stream Audio (Streamer Kit)</strong> for Meld Studio.
+                  Bundled directly inside <span className="font-mono text-zinc-300">drivers/</span> for your installer! Installs silently, keeps your headphones &amp; physical mic untouched, and pre-names the device{" "}
+                  <strong className="text-zinc-100">Stream Audio (Streamer Kit)</strong> for OBS &amp; Meld Studio.
                 </p>
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
                   <button
@@ -1619,6 +1629,7 @@ export default function RouterPanel() {
                     {renameFeedback.msg}
                   </div>
                 )}
+              </div>
               </div>
             </div>
           )}
