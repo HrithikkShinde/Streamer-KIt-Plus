@@ -2812,7 +2812,7 @@ pub fn run() {
 
                     let mut last_sig: Option<String> = None;
                     loop {
-                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                         let sig = tokio::task::spawn_blocking(|| {
                             let s = std::process::Command::new("pactl")
                                 .env("LC_ALL", "C")

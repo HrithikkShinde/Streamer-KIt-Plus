@@ -1128,8 +1128,13 @@ impl MicDspProcessor {
             }
             let clean_rms_db = 20.0 * ((clean_sq / FRAME_SIZE as f32).sqrt() + 1e-7).log10();
 
+            // Real horror screams are bright/harmonic above 1.35 kHz; dull mic-capsule taps,
+            // keyboard clicks, and doorbells have tiny hi_rms and decay in <40 ms, so they
+            // never qualify as "screams" and can never re-hold the gate after a word.
+            let vocal_bright = hi_rms >= low_rms * 0.25;
             scream_active = update_scream_guard(
                 self.hysteresis_open,
+                vocal_bright,
                 raw_rms_db,
                 clean_rms_db,
                 post_floor_db,
@@ -1560,13 +1565,17 @@ impl LinearResampler {
     }
 }
 
-/// Horror-game Scream Guard: detects sustained loud close-mic screams (>= 30 ms,
-/// >= -16 dBFS, >= +28 dB above room floor) that DeepFilterNet3 falsely suppresses by > 10 dB.
-/// Requires an already-open voice gate (`hysteresis_open`) so mic-capsule taps (30-60 ms)
-/// and doorbells from silence NEVER trigger the guard; short keyboard clicks never reach
-/// 3 consecutive qualifying frames.
+/// Horror-game Scream Guard: detects sustained loud VOCAL-BRIGHT close-mic screams
+/// (>= 60 ms, >= -16 dBFS, >= +28 dB above room floor) that DeepFilterNet3 falsely
+/// suppresses by > 10 dB. Requires an already-open voice gate (`hysteresis_open`) AND
+/// vocal brightness (`vocal_bright` = `hi_rms >= low_rms * 0.25`, computed at the call
+/// site): real screams are harmonic/bright above 1.35 kHz, while dull mic-capsule taps
+/// and doorbells have tiny `hi_rms` and decay in <40 ms, so they NEVER trigger the guard
+/// or extend the gate hold — and 60 ms (6 frames) is longer than one keyboard-click
+/// transient, so short taps never reach the arming threshold either.
 fn update_scream_guard(
     hysteresis_open: bool,
+    vocal_bright: bool,
     raw_rms_db: f32,
     clean_rms_db: f32,
     post_floor_db: f32,
@@ -1574,6 +1583,7 @@ fn update_scream_guard(
     blend: &mut f32,
 ) -> bool {
     let is_loud_close = hysteresis_open
+        && vocal_bright
         && raw_rms_db.is_finite()
         && post_floor_db.is_finite()
         && raw_rms_db >= -16.0
@@ -1583,7 +1593,7 @@ fn update_scream_guard(
     } else {
         *consec_frames = 0;
     }
-    let scream_active = *consec_frames >= 3;
+    let scream_active = *consec_frames >= 6;
     let ai_crushing = scream_active
         && clean_rms_db.is_finite()
         && (raw_rms_db - clean_rms_db) > 10.0;
@@ -1615,8 +1625,10 @@ fn is_chew_or_breath_onset(
     let is_unvoiced_crunch =
         hi_rms > low_rms * 1.45 && onset_vad < 0.78 && onset_prim < 0.72;
     // 2. Soft nose/mouth breathing: hovers near threshold with weak AI speech confidence.
+    //    +1.0 dB margin keeps near-threshold aspirated word starts ("h", "s") opening cleanly
+    //    while true sub-threshold breaths remain blocked.
     let is_soft_breath =
-        frame_rms_db < (adaptive_start_db + 3.0) && onset_vad < 0.70 && onset_prim < 0.62;
+        frame_rms_db < (adaptive_start_db + 1.0) && onset_vad < 0.70 && onset_prim < 0.62;
     is_unvoiced_crunch || is_soft_breath
 }
 
@@ -4831,52 +4843,120 @@ mod dsp_probe {
     #[test]
     fn scream_guard_protects_horror_screams_and_ignores_short_clicks() {
         // Doorbell / mic-capsule tap (5 frames ~50 ms) of -10 dBFS from SILENCE:
-        // hysteresis closed => never activates, blend stays 0.
+        // hysteresis closed => never activates, blend stays 0 (even when vocal-bright).
         let mut consec = 0u32;
         let mut blend = 0.0f32;
         for _ in 0..5 {
-            let active = update_scream_guard(false, -10.0, -60.0, -60.0, &mut consec, &mut blend);
+            let active =
+                update_scream_guard(false, true, -10.0, -60.0, -60.0, &mut consec, &mut blend);
             assert!(!active);
         }
         assert_eq!(consec, 0);
         assert_eq!(blend, 0.0);
 
-        // 1-2 frames (10-20 ms) of -12 dBFS keyboard click / desk knock with gate open:
-        // never reaches 3 consecutive frames.
+        // Dull -8 dBFS mic tap right after "hello" (gate open, vocal_bright = false, 8 frames):
+        // the brightness discriminator alone blocks it — no scream, no blend, no gate re-hold.
         let mut consec = 0u32;
         let mut blend = 0.0f32;
-        let active1 = update_scream_guard(true, -12.0, -50.0, -60.0, &mut consec, &mut blend);
-        let active2 = update_scream_guard(true, -12.0, -50.0, -60.0, &mut consec, &mut blend);
-        assert!(!active1);
-        assert!(!active2);
+        for _ in 0..8 {
+            let active =
+                update_scream_guard(true, false, -8.0, -60.0, -60.0, &mut consec, &mut blend);
+            assert!(!active);
+        }
+        assert_eq!(consec, 0);
         assert_eq!(blend, 0.0);
 
-        // 5 consecutive frames of -12 dBFS scream with AI crushing clean to -42 dBFS
-        // (gate open): activates and ramps blend past 0.45.
+        // Short 4-frame (40 ms) bright burst with gate open: below the 6-frame (60 ms)
+        // arming threshold => never activates, blend stays 0.
         let mut consec = 0u32;
         let mut blend = 0.0f32;
-        let a1 = update_scream_guard(true, -12.0, -42.0, -60.0, &mut consec, &mut blend);
-        let a2 = update_scream_guard(true, -12.0, -42.0, -60.0, &mut consec, &mut blend);
-        let a3 = update_scream_guard(true, -12.0, -42.0, -60.0, &mut consec, &mut blend);
-        let a4 = update_scream_guard(true, -12.0, -42.0, -60.0, &mut consec, &mut blend);
-        let a5 = update_scream_guard(true, -12.0, -42.0, -60.0, &mut consec, &mut blend);
-        assert!(!a1);
-        assert!(!a2);
-        assert!(a3);
-        assert!(a4);
-        assert!(a5);
+        for _ in 0..4 {
+            let active =
+                update_scream_guard(true, true, -12.0, -50.0, -60.0, &mut consec, &mut blend);
+            assert!(!active);
+        }
+        assert_eq!(consec, 4);
+        assert_eq!(blend, 0.0);
+
+        // Real 8-frame (80 ms) bright horror scream (gate open, vocal_bright = true) with AI
+        // crushing clean to -42 dBFS: frames 1-5 stay below the 60 ms arming threshold,
+        // frame 6 arms the guard, and frame 8 ramps blend past 0.45.
+        let mut consec = 0u32;
+        let mut blend = 0.0f32;
+        for _ in 0..5 {
+            assert!(!update_scream_guard(
+                true,
+                true,
+                -12.0,
+                -42.0,
+                -60.0,
+                &mut consec,
+                &mut blend
+            ));
+        }
+        assert!(update_scream_guard(
+            true,
+            true,
+            -12.0,
+            -42.0,
+            -60.0,
+            &mut consec,
+            &mut blend
+        ));
+        assert!(update_scream_guard(
+            true,
+            true,
+            -12.0,
+            -42.0,
+            -60.0,
+            &mut consec,
+            &mut blend
+        ));
+        assert!(update_scream_guard(
+            true,
+            true,
+            -12.0,
+            -42.0,
+            -60.0,
+            &mut consec,
+            &mut blend
+        ));
         assert!(blend > 0.45);
 
         // Once shouting stops (silence), guard deactivates and blend decays smoothly to 0.
-        let s1 = update_scream_guard(true, -55.0, -42.0, -60.0, &mut consec, &mut blend);
+        let s1 = update_scream_guard(
+            true,
+            true,
+            -55.0,
+            -42.0,
+            -60.0,
+            &mut consec,
+            &mut blend,
+        );
         let blend_after_first = blend;
-        let s2 = update_scream_guard(true, -55.0, -42.0, -60.0, &mut consec, &mut blend);
+        let s2 = update_scream_guard(
+            true,
+            true,
+            -55.0,
+            -42.0,
+            -60.0,
+            &mut consec,
+            &mut blend,
+        );
         assert!(!s1);
         assert!(!s2);
         assert!(blend < blend_after_first);
         assert!(blend > 0.0);
         for _ in 0..100 {
-            update_scream_guard(true, -55.0, -42.0, -60.0, &mut consec, &mut blend);
+            update_scream_guard(
+                true,
+                true,
+                -55.0,
+                -42.0,
+                -60.0,
+                &mut consec,
+                &mut blend,
+            );
         }
         assert!(blend < 0.001);
     }
@@ -5187,10 +5267,18 @@ mod dsp_probe {
             "High-frequency crunches must not open the Voice Gate from silence"
         );
 
-        // 2. Soft near-threshold nose/mouth breathing -> BLOCKED.
+        // 2. Soft near-threshold nose/mouth breathing (-39.5 dBFS vs -40.0 dBFS adaptive
+        //    start, i.e. inside the +1.0 dB breath margin) -> BLOCKED.
         assert!(
-            is_chew_or_breath_onset(false, 0.02, 0.025, -39.0, adaptive_start_db, 0.50, 0.45),
+            is_chew_or_breath_onset(false, 0.02, 0.025, -39.5, adaptive_start_db, 0.50, 0.45),
             "Soft breathing near the threshold must not open the Voice Gate"
+        );
+
+        // 2b. Soft whispered word start within +1..+3 dB of the adaptive start with mid AI
+        //     confidence -> OPENS cleanly (the old +3.0 dB margin wrongly blocked these).
+        assert!(
+            !is_chew_or_breath_onset(false, 0.02, 0.021, -38.5, adaptive_start_db, 0.55, 0.50),
+            "Soft whispered word starts must open the Voice Gate cleanly"
         );
 
         // 3. Real voiced speech (low-mid dominant, strong AI confidence) -> OPENS immediately.

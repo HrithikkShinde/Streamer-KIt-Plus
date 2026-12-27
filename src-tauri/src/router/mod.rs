@@ -4,7 +4,11 @@ pub mod obs;
 
 use crate::mic::MicEngine;
 use cable::OutputCableOption;
+// Task 020: cpal (ALSA/JACK bridge) is Windows/macOS-only. Linux uses native
+// PipeWire/PulseAudio (`pactl` + libpulse-simple) with zero ALSA probes.
+#[cfg(not(target_os = "linux"))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+#[cfg(not(target_os = "linux"))]
 use cpal::SampleFormat;
 use loopback::ProcessAudioTap;
 use serde::{Deserialize, Serialize};
@@ -346,6 +350,52 @@ impl AudioRouter {
     }
 
     pub fn list_cable_options(&self, mon_dev: &str) -> Vec<OutputCableOption> {
+        #[cfg(target_os = "linux")]
+        {
+            // Task 020: Linux enumerates PipeWire/PulseAudio sinks via `pactl`
+            // (MicEngine::list_output_devices) — zero cpal/ALSA probes.
+            let mic_out = self.mic_ref.get_profile().selected_output;
+            let mut opts = Vec::new();
+            for d in MicEngine::list_output_devices() {
+                let name = d.name;
+                let low = name.to_lowercase();
+                // Hide stale 16ch / "16 Ch" sub-pin of VB-CABLE (parity with Windows path)
+                if crate::router::cable::is_16ch_aux_pin(&name) {
+                    continue;
+                }
+                let is_headset = d.is_default || name == mon_dev;
+                let is_mic_cable = (!mic_out.is_empty() && name == mic_out)
+                    || crate::router::cable::is_mic_virtual_cable_name(&name);
+                let is_rec = !is_headset
+                    && !is_mic_cable
+                    && (low.contains("streamer_kit_stream_mix")
+                        || low.contains("stream_mix")
+                        || low.contains("stream mix")
+                        || low.contains("stream audio"));
+
+                let display_label = if is_mic_cable {
+                    format!("{name} — [Used by AI Mic]")
+                } else if is_headset {
+                    format!("{name} — [Your Headset]")
+                } else if is_rec {
+                    format!("🟢 {name}")
+                } else {
+                    name.clone()
+                };
+
+                opts.push(OutputCableOption {
+                    cpal_name: name,
+                    display_label,
+                    is_recommended_cable: is_rec,
+                    is_mic_cable,
+                    is_headset,
+                });
+            }
+            opts.sort_by_key(|o| (!o.is_recommended_cable, o.is_mic_cable, o.is_headset));
+            opts
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
         let host = cpal::default_host();
         let mic_out = self.mic_ref.get_profile().selected_output;
 
@@ -394,6 +444,7 @@ impl AudioRouter {
         }
         opts.sort_by_key(|o| (!o.is_recommended_cable, o.is_mic_cable, o.is_headset));
         opts
+        }
     }
 
     /// Immediately releases `stream_output_device` if it conflicts with the cable selected by AI Mic,
@@ -450,6 +501,13 @@ impl AudioRouter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        #[cfg(target_os = "linux")]
+        let mon_dev = MicEngine::list_output_devices()
+            .into_iter()
+            .find(|d| d.is_default)
+            .map(|d| d.name)
+            .unwrap_or_else(|| "Default Headphones / Speakers".into());
+        #[cfg(not(target_os = "linux"))]
         let mon_dev = cpal::default_host()
             .default_output_device()
             .and_then(|d| d.name().ok())
@@ -1079,6 +1137,13 @@ impl AudioRouter {
     }
 
     fn spawn_preview_player(router: Arc<Self>) {
+        #[cfg(target_os = "linux")]
+        {
+            // Task 020: Linux apps already route preview audio directly to the
+            // PipeWire/PulseAudio default sink — never spawn a cpal/ALSA output thread.
+            let _ = router;
+        }
+        #[cfg(not(target_os = "linux"))]
         std::thread::spawn(move || {
             let mut last_ver = u32::MAX;
             let mut active_stream: Option<cpal::Stream> = None;
@@ -1327,6 +1392,30 @@ impl AudioRouter {
     }
 
     fn spawn_stream_cable_player(router: Arc<Self>) {
+        #[cfg(target_os = "linux")]
+        {
+            // Task 020: Linux stream routing moves sink inputs into the Streamer Kit
+            // Stream Mix sink via `pactl` — never open a competing cpal/ALSA output
+            // stream. Keep `cable_active` synced to the configured stream-output state
+            // so the UI reflects whether a stream cable is armed.
+            let router_sync = router.clone();
+            std::thread::spawn(move || {
+                while !router_sync.shutdown.load(Ordering::Relaxed) {
+                    let armed = router_sync
+                        .config
+                        .lock()
+                        .map(|c| {
+                            !c.stream_output_disabled
+                                && !c.stream_output_device.trim().is_empty()
+                        })
+                        .unwrap_or(false);
+                    router_sync.cable_active.store(armed, Ordering::Relaxed);
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                router_sync.cable_active.store(false, Ordering::Relaxed);
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
         std::thread::spawn(move || {
             let mut last_ver = u32::MAX;
             let mut active_stream: Option<cpal::Stream> = None;
@@ -2063,6 +2152,7 @@ fn soft_limit(x: f32) -> f32 {
 
 /// Click-free stereo underrun guard for WASAPI output callbacks:
 /// smoothly decays on buffer dry-out and crossfades back in over 32 samples (~0.66 ms).
+#[cfg(any(not(target_os = "linux"), test))]
 struct StereoUnderrunGuard {
     last_pair: (f32, f32),
     in_underrun: bool,
@@ -2070,6 +2160,7 @@ struct StereoUnderrunGuard {
     fade_start: (f32, f32),
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 impl StereoUnderrunGuard {
     fn new() -> Self {
         Self {
