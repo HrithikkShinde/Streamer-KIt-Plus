@@ -36,6 +36,7 @@ pub fn is_mic_virtual_cable_name(name: &str) -> bool {
         return false;
     }
     low.contains("streamer kit mic")
+        || low.contains("streamer_kit_mic")
         || low.contains("vb-audio virtual cable")
         || low.contains("cable input")
         || low.contains("cable output")
@@ -46,8 +47,10 @@ pub fn is_virtual_cable_device_name(name: &str) -> bool {
     low.contains("hi-fi")
         || low.contains("hifi")
         || low.contains("streamer kit")
+        || low.contains("streamer_kit")
         || low.contains("stream audio")
         || low.contains("stream mix")
+        || low.contains("stream_mix")
         || low.contains("vb-audio")
         || low.contains("cable")
         || low.contains("virtual")
@@ -1236,6 +1239,47 @@ pub fn open_url_in_browser(url: &str) {
     }
 }
 
+/// Parses `pactl list sources` or `pactl list sinks` into `(node_name, friendly_description)` pairs.
+/// Pure function — no subprocess, no `unwrap()`.
+pub fn parse_pactl_named_devices(stdout: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut cur_name: Option<String> = None;
+    let mut cur_desc: Option<String> = None;
+
+    let flush = |out: &mut Vec<(String, String)>,
+                 name: &mut Option<String>,
+                 desc: &mut Option<String>| {
+        if let Some(n) = name.take() {
+            let d = desc
+                .take()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| n.clone());
+            out.push((n, d));
+        } else {
+            *desc = None;
+        }
+    };
+
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("Source #") || trimmed.starts_with("Sink #") {
+            flush(&mut out, &mut cur_name, &mut cur_desc);
+        } else if let Some(rest) = trimmed.strip_prefix("Name:") {
+            let v = rest.trim();
+            if !v.is_empty() {
+                cur_name = Some(v.to_string());
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("Description:") {
+            let v = rest.trim();
+            if !v.is_empty() {
+                cur_desc = Some(v.to_string());
+            }
+        }
+    }
+    flush(&mut out, &mut cur_name, &mut cur_desc);
+    out
+}
+
 /// Runs the bundled `drivers/install_stream_driver.ps1` provisioner silently to install, pre-rename,
 /// and lock the WHQL Stream Audio virtual cable (`Stream Audio (Streamer Kit)`) to 48 kHz stereo
 /// while preserving Default Headphones. On Linux the `pactl` provisioner defined above is used.
@@ -1364,6 +1408,35 @@ pub fn run_bundled_mic_driver_provisioner(custom_desc: &str) -> Result<String, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_pactl_named_devices_extracts_node_and_description() {
+        let sample = r#"
+Source #63
+	State: SUSPENDED
+	Name: alsa_input.usb-0c76_USB_PnP_Audio_Device-00.mono-fallback
+	Description: USB PnP Audio Device Mono
+Sink #70
+	State: IDLE
+	Name: streamer_kit_mic_sink
+	Description: Streamer_Kit_Mic_Sink
+"#;
+        let devs = parse_pactl_named_devices(sample);
+        assert_eq!(devs.len(), 2);
+        assert_eq!(
+            devs[0],
+            (
+                "alsa_input.usb-0c76_USB_PnP_Audio_Device-00.mono-fallback".into(),
+                "USB PnP Audio Device Mono".into()
+            )
+        );
+        assert_eq!(
+            devs[1],
+            ("streamer_kit_mic_sink".into(), "Streamer_Kit_Mic_Sink".into())
+        );
+        assert!(is_mic_virtual_cable_name("Streamer_Kit_Mic_Sink"));
+        assert!(is_mic_virtual_cable_name("Streamer_Kit_Mic"));
+    }
 
     #[test]
     fn aux_16ch_pin_detector_matches_both_variants() {

@@ -2,6 +2,10 @@
 @tailwind components;
 @tailwind utilities;
 
+html {
+  color-scheme: dark;
+}
+
 html,
 body,
 #root {
@@ -10,6 +14,17 @@ body,
   padding: 0;
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif,
     "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji";
+}
+
+/* Fix WebKitGTK light-grey native <select> contrast on Linux */
+select {
+  background-color: #18181b;
+  color: #f4f4f5;
+  color-scheme: dark;
+}
+select option {
+  background-color: #18181b;
+  color: #f4f4f5;
 }
 
 ::-webkit-scrollbar {

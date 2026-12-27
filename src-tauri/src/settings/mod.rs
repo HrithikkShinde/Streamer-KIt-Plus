@@ -539,13 +539,27 @@ pub fn get_or_set_physical_mic_volume(
         return None;
     }
     // Physical hardware mics only: drop monitors and every virtual/cable source.
-    let physical: Vec<String> =
+    let named_sources: Vec<(String, String)> = pactl(&["list", "sources"])
+        .filter(|o| o.status.success())
+        .map(|o| {
+            crate::router::cable::parse_pactl_named_devices(&String::from_utf8_lossy(&o.stdout))
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(n, _)| !is_pulse_virtual_source(n))
+        .collect();
+
+    let physical: Vec<(String, String)> = if !named_sources.is_empty() {
+        named_sources
+    } else {
         crate::router::cable::parse_pactl_short_names(&String::from_utf8_lossy(
             &sources.stdout,
         ))
         .into_iter()
         .filter(|n| !is_pulse_virtual_source(n))
-        .collect();
+        .map(|n| (n.clone(), n))
+        .collect()
+    };
     if physical.is_empty() {
         return None;
     }
@@ -559,23 +573,23 @@ pub fn get_or_set_physical_mic_volume(
         .map(str::trim)
         .filter(|s| !s.is_empty() && !is_virtual_capture_name(s));
 
-    // Priority 1: exact match with the user-selected physical mic.
-    // Priority 2: the default source when it is a physical (non-monitor, non-virtual) mic.
-    // Priority 3: first physical mic (`physical` is already filtered, so index 0 qualifies).
+    // Priority 1: match user-selected physical mic (by friendly Description or node Name).
+    // Priority 2: default source when it is a physical (non-monitor, non-virtual) mic.
+    // Priority 3: first physical mic.
     let chosen_idx = pref_clean
         .and_then(|pref| {
             physical
                 .iter()
-                .position(|n| n.eq_ignore_ascii_case(pref))
+                .position(|(n, d)| n.eq_ignore_ascii_case(pref) || d.eq_ignore_ascii_case(pref))
         })
         .or_else(|| {
             default_source
                 .as_deref()
-                .and_then(|d| physical.iter().position(|n| n.eq_ignore_ascii_case(d)))
+                .and_then(|def| physical.iter().position(|(n, _)| n.eq_ignore_ascii_case(def)))
         })
         .unwrap_or(0);
 
-    let source = physical[chosen_idx].clone();
+    let (source, friendly_label) = physical[chosen_idx].clone();
     let is_default = match default_source.as_deref() {
         Some(d) => d.eq_ignore_ascii_case(&source),
         None => false,
@@ -589,7 +603,7 @@ pub fn get_or_set_physical_mic_volume(
     let read_back = pactl(&["get-source-volume", &source])?;
     let current_pct = parse_pactl_volume_pct(&String::from_utf8_lossy(&read_back.stdout))
         .or_else(|| set_pct.map(|p| p.clamp(0, 100)));
-    current_pct.map(|pct| (source, pct, is_default))
+    current_pct.map(|pct| (friendly_label, pct, is_default))
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]

@@ -2280,6 +2280,7 @@ pub fn run() {
                     let cfg = app_settings_win_evt.get();
                     if cfg.close_to_tray {
                         api.prevent_close();
+                        #[cfg(windows)]
                         let _ = window.set_skip_taskbar(true);
                         let _ = window.hide();
                         MAIN_WINDOW_VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -2296,6 +2297,11 @@ pub fn run() {
                         mic_win_evt.set_user_stopped();
                         router_win_evt.restore_all_sessions_on_exit();
                         window.app_handle().exit(0);
+                        #[cfg(target_os = "linux")]
+                        std::thread::spawn(|| {
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                            std::process::exit(0);
+                        });
                     }
                 }
                 WindowEvent::Resized(_) => {
@@ -2520,6 +2526,11 @@ pub fn run() {
                         mic_for_menu.set_user_stopped();
                         router_for_menu.restore_all_sessions_on_exit();
                         app_handle.exit(0);
+                        #[cfg(target_os = "linux")]
+                        std::thread::spawn(|| {
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                            std::process::exit(0);
+                        });
                     }
                     _ => {}
                 })

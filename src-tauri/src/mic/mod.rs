@@ -2072,7 +2072,81 @@ impl MicEngine {
         Some(updated)
     }
 
+    #[cfg(target_os = "linux")]
+    fn list_linux_pulse_devices(kind: &str) -> Vec<AudioDeviceInfo> {
+        use std::process::Command;
+        let default_cmd = if kind == "sources" {
+            "get-default-source"
+        } else {
+            "get-default-sink"
+        };
+        let default_node = Command::new("pactl")
+            .env("LC_ALL", "C")
+            .arg(default_cmd)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+
+        let Ok(out) = Command::new("pactl")
+            .env("LC_ALL", "C")
+            .args(["list", kind])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        let pairs =
+            crate::router::cable::parse_pactl_named_devices(&String::from_utf8_lossy(&out.stdout));
+        let mut devices = Vec::new();
+        for (node, desc) in pairs {
+            if kind == "sources" {
+                // Skip sink monitors and our own virtual mic output from the input list
+                if node.ends_with(".monitor") || node.contains("streamer_kit") {
+                    continue;
+                }
+            }
+            if crate::router::cable::is_16ch_aux_pin(&desc) {
+                continue;
+            }
+            devices.push(AudioDeviceInfo {
+                is_default: !default_node.is_empty() && node == default_node,
+                name: desc,
+            });
+        }
+        devices
+    }
+
+    #[cfg(target_os = "linux")]
+    fn resolve_linux_pulse_node(kind: &str, wanted: &str) -> Option<String> {
+        use std::process::Command;
+        let out = Command::new("pactl")
+            .env("LC_ALL", "C")
+            .args(["list", kind])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let pairs =
+            crate::router::cable::parse_pactl_named_devices(&String::from_utf8_lossy(&out.stdout));
+        pairs
+            .into_iter()
+            .find(|(node, desc)| {
+                desc.eq_ignore_ascii_case(wanted) || node.eq_ignore_ascii_case(wanted)
+            })
+            .map(|(node, _)| node)
+    }
+
     pub fn list_input_devices() -> Vec<AudioDeviceInfo> {
+        #[cfg(target_os = "linux")]
+        {
+            let pulse_devs = Self::list_linux_pulse_devices("sources");
+            if !pulse_devs.is_empty() {
+                return pulse_devs;
+            }
+        }
         let host = cpal::default_host();
         let default_name = host
             .default_input_device()
@@ -2093,6 +2167,13 @@ impl MicEngine {
     }
 
     pub fn list_output_devices() -> Vec<AudioDeviceInfo> {
+        #[cfg(target_os = "linux")]
+        {
+            let pulse_devs = Self::list_linux_pulse_devices("sinks");
+            if !pulse_devs.is_empty() {
+                return pulse_devs;
+            }
+        }
         let host = cpal::default_host();
         let default_name = host
             .default_output_device()
@@ -2730,20 +2811,56 @@ impl MicEngine {
         let join_handle = std::thread::spawn(move || {
             let host = cpal::default_host();
 
-            let in_dev = if let Some(ref name) = input_name {
-                host.input_devices()
+            #[cfg(target_os = "linux")]
+            let (in_dev, in_dev_name) = {
+                if let Some(ref wanted) = input_name {
+                    if let Some(node) = Self::resolve_linux_pulse_node("sources", wanted) {
+                        std::env::set_var("PULSE_SOURCE", &node);
+                    }
+                }
+                let pulse_bridge = host
+                    .input_devices()
                     .ok()
-                    .and_then(|mut ds| ds.find(|d| d.name().ok().as_deref() == Some(name.as_str())))
-                    .or_else(|| host.default_input_device())
-            } else {
-                host.default_input_device()
+                    .and_then(|mut ds| {
+                        ds.find(|d| {
+                            matches!(
+                                d.name().ok().as_deref(),
+                                Some("pulse") | Some("pipewire") | Some("default")
+                            )
+                        })
+                    })
+                    .or_else(|| host.default_input_device());
+                let label = input_name
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| pulse_bridge.as_ref().and_then(|d| d.name().ok()))
+                    .unwrap_or_else(|| "Mic".into());
+                (pulse_bridge, label)
+            };
+
+            #[cfg(not(target_os = "linux"))]
+            let (in_dev, in_dev_name) = {
+                let dev = if let Some(ref name) = input_name {
+                    host.input_devices()
+                        .ok()
+                        .and_then(|mut ds| {
+                            ds.find(|d| d.name().ok().as_deref() == Some(name.as_str()))
+                        })
+                        .or_else(|| host.default_input_device())
+                } else {
+                    host.default_input_device()
+                };
+                let label = dev
+                    .as_ref()
+                    .and_then(|d| d.name().ok())
+                    .unwrap_or_else(|| "Mic".into());
+                (dev, label)
             };
 
             let Some(in_dev) = in_dev else {
                 let _ = ready_tx.send(Err("No input microphone device found".into()));
                 return;
             };
-            let in_dev_name = in_dev.name().unwrap_or_else(|_| "Mic".into());
 
             let in_cfg = match in_dev.default_input_config() {
                 Ok(c) => c,
@@ -2767,10 +2884,31 @@ impl MicEngine {
                 if let Ok(true) = crate::router::cable::ensure_virtual_cable_matched_48k(out_name) {
                     std::thread::sleep(std::time::Duration::from_millis(150));
                 }
-                let out_dev = host
-                    .output_devices()
-                    .ok()
-                    .and_then(|mut ds| ds.find(|d| d.name().ok().as_deref() == Some(out_name)));
+                let out_dev = {
+                    #[cfg(target_os = "linux")]
+                    {
+                        if let Some(node) = Self::resolve_linux_pulse_node("sinks", out_name) {
+                            std::env::set_var("PULSE_SINK", &node);
+                        }
+                        host.output_devices()
+                            .ok()
+                            .and_then(|mut ds| {
+                                ds.find(|d| {
+                                    matches!(
+                                        d.name().ok().as_deref(),
+                                        Some("pulse") | Some("pipewire") | Some("default")
+                                    )
+                                })
+                            })
+                            .or_else(|| host.default_output_device())
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        host.output_devices()
+                            .ok()
+                            .and_then(|mut ds| ds.find(|d| d.name().ok().as_deref() == Some(out_name)))
+                    }
+                };
                 match out_dev {
                     Some(dev) => match dev.default_output_config() {
                         Ok(cfg) => Some((dev, cfg, out_name.to_string())),
