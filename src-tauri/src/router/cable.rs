@@ -1290,10 +1290,14 @@ pub fn run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, Strin
             Err("Driver installation failed, was cancelled, or requires Administrator approval.".into())
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        run_bundled_driver_provisioner(&safe_desc)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = safe_desc;
-        Err("Only supported on Windows".into())
+        Err("Only supported on Windows and Linux".into())
     }
 }
 
@@ -1350,10 +1354,14 @@ pub fn run_bundled_mic_driver_provisioner(custom_desc: &str) -> Result<String, S
             Err("Global Mic driver installation failed, was cancelled, or requires Administrator approval (if Windows deferred driver activation, restart PC once).".into())
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        run_bundled_driver_provisioner(&safe_desc)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = safe_desc;
-        Err("Only supported on Windows".into())
+        Err("Only supported on Windows and Linux".into())
     }
 }
 

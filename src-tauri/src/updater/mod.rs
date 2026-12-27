@@ -128,7 +128,13 @@ pub fn parse_build_number(tag: &str) -> Option<u64> {
 }
 
 pub fn parse_semver_tuple(tag: &str) -> Option<(u64, u64, u64)> {
-    let trimmed = tag.trim().trim_start_matches(['v', 'V']);
+    let raw = tag.trim();
+    let without_os = raw
+        .strip_prefix("linux-")
+        .or_else(|| raw.strip_prefix("LINUX-"))
+        .or_else(|| raw.strip_prefix("Linux-"))
+        .unwrap_or(raw);
+    let trimmed = without_os.trim_start_matches(['v', 'V']);
     let core = trimmed.split(['-', '+']).next()?;
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
@@ -824,6 +830,13 @@ mod tests {
         assert!(!is_valid_installer_filename("../StreamerKit-Setup-0.1.0.exe"));
         assert!(!is_valid_installer_filename("StreamerKit-Setup-0.1.0.bat"));
         assert!(!is_valid_installer_filename("StreamerKit.exe"));
+    }
+
+    #[test]
+    fn parses_linux_prefixed_release_tags_for_separate_linux_releases() {
+        assert_eq!(parse_semver_tuple("linux-v0.1.38"), Some((0, 1, 38)));
+        assert_eq!(parse_semver_tuple("LINUX-v1.2.3"), Some((1, 2, 3)));
+        assert!(is_valid_release_tag("linux-v0.1.38"));
     }
 
     #[test]
