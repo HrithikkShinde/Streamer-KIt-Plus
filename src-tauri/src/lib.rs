@@ -2281,7 +2281,20 @@ pub fn run() {
                     if cfg.close_to_tray {
                         api.prevent_close();
                         #[cfg(windows)]
-                        let _ = window.set_skip_taskbar(true);
+                        {
+                            let _ = window.set_skip_taskbar(true);
+                            let _ = window.hide();
+                        }
+                        #[cfg(target_os = "linux")]
+                        {
+                            // GTK3/Wayland can swallow synchronous hide() inside delete-event;
+                            // defer hide to the next main-loop tick so clicking X hides reliably.
+                            let win_hide = window.clone();
+                            let _ = window.app_handle().run_on_main_thread(move || {
+                                let _ = win_hide.hide();
+                            });
+                        }
+                        #[cfg(not(any(windows, target_os = "linux")))]
                         let _ = window.hide();
                         MAIN_WINDOW_VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
                     } else {
