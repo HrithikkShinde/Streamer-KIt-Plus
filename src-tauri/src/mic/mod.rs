@@ -186,12 +186,19 @@ mod pulse_simple {
                 rate,
                 channels,
             };
-            let tlen_bytes = target_frames.saturating_mul(channels as u32).saturating_mul(4);
+            // PipeWire's default quantum is 1024 samples (~21.3 ms @ 48 kHz); requesting a
+            // smaller target buffer stalls/prebuf-retriggers mid-speech (audible 47 Hz buzz).
+            // Enforce a 2048-frame (~42.6 ms) floor, never prebuffer-stall, and ask for
+            // refills in 10 ms chunks (FRAME_SIZE samples) so writes stay responsive.
+            let safe_frames = target_frames.max(2048);
+            let tlen_bytes = safe_frames.saturating_mul(channels as u32).saturating_mul(4);
             let attr = PaBufferAttr {
                 maxlength: u32::MAX,
                 tlength: tlen_bytes,
-                prebuf: u32::MAX,
-                minreq: u32::MAX,
+                prebuf: 0,
+                minreq: (nnnoiseless::FRAME_SIZE as u32)
+                    .saturating_mul(channels as u32)
+                    .saturating_mul(4),
                 fragsize: u32::MAX,
             };
             let mut err: c_int = 0;
@@ -2564,7 +2571,7 @@ impl MicEngine {
                     None,
                     48_000,
                     2,
-                    (FRAME_SIZE * 2) as u32,
+                    2048,
                 ) {
                     Ok(s) => s,
                     Err(e) => {
@@ -2581,23 +2588,24 @@ impl MicEngine {
                     if gen_arc.load(Ordering::SeqCst) != my_gen {
                         break;
                     }
-                    let mut got = 0usize;
-                    if let Ok(mut q) = ring_cb.lock() {
-                        while got < FRAME_SIZE {
-                            if let Some(s) = q.pop_front() {
-                                mono_buf[got] = s;
-                                got += 1;
-                            } else {
-                                break;
+                    // Only write when the ring holds a full FRAME_SIZE of samples: partial
+                    // frames used to be zero-padded, injecting hard clicks into "Hear Myself".
+                    // Wait 2 ms for the DSP thread to top the ring up instead.
+                    let has_frame = if let Ok(mut q) = ring_cb.lock() {
+                        if q.len() >= FRAME_SIZE {
+                            for slot in &mut mono_buf {
+                                *slot = q.pop_front().unwrap_or(0.0);
                             }
+                            true
+                        } else {
+                            false
                         }
-                    }
-                    if got == 0 {
-                        std::thread::sleep(std::time::Duration::from_millis(4));
+                    } else {
+                        false
+                    };
+                    if !has_frame {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
                         continue;
-                    }
-                    for i in got..FRAME_SIZE {
-                        mono_buf[i] = 0.0;
                     }
                     for i in 0..FRAME_SIZE {
                         let s = mono_buf[i];
@@ -3131,7 +3139,7 @@ impl MicEngine {
                         Some(sink.as_str()),
                         48_000,
                         2,
-                        (FRAME_SIZE * 2) as u32,
+                        2048,
                     ) {
                         Ok(s) => Some(s),
                         Err(e) => {
