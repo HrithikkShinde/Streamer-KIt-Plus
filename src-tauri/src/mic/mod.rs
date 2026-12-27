@@ -3122,12 +3122,11 @@ impl MicEngine {
                     }
                     in_ticks_arc.fetch_add(1, Ordering::Relaxed);
 
-                    // Linux PipeWire Pro Audio / cubic-curve mics run ~6 dB quieter than Windows WASAPI APOs.
-                    // Apply a clean +6 dB (2.0x) pre-DSP trim clamped to [-1.0, 1.0]; the -1.0 dBTP limiter
-                    // at the end of the broadcast chain guarantees zero clipping.
+                    // Unity 1.0x input gain: no pre-DSP multiplier. Hardware gain around 80% is
+                    // already clean, so samples pass through untouched and cannot clip before the
+                    // DSP chain (the -1.0 dBTP limiter at the end stays the only guard).
                     let mut in_peak = 0.0_f32;
-                    for s in &mut frame_in {
-                        *s = (*s * 2.0).clamp(-1.0, 1.0);
+                    for s in &frame_in {
                         in_peak = in_peak.max(s.abs());
                     }
                     in_bits.store((20.0 * (in_peak + 1e-6).log10()).to_bits(), Ordering::Relaxed);
