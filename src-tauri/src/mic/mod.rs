@@ -1502,11 +1502,17 @@ fn evaluate_voice_gate_frame(
     // while dropping immediately on quiet room decay/reverb once speaking finishes.
     let loud_close_fricative =
         frame_rms_db >= (adaptive_start_db + 4.0) && df_lsnr_cur > GATE_FRICATIVE_LSNR_DB;
+    // Keep sustained loud vowels / shouting open while voice is unmistakably close-mic
+    // above the room noise floor, even if AI VAD/LSNR adapts after ~1.3s.
+    // Never opens from silence (requires `hysteresis_open`) and drops promptly on quiet room tail.
+    let sustained_close_vocal =
+        frame_rms_db >= (adaptive_start_db + 8.0) && frame_rms_db >= (post_floor_db + 16.0);
     let continuing_own_speech = hysteresis_open
         && frame_rms_db >= (adaptive_start_db - 4.0)
         && (aligned_vad > GATE_HOLD_VAD_THRESHOLD
             || aligned_prim > GATE_HOLD_PRIM_THRESHOLD
-            || loud_close_fricative);
+            || loud_close_fricative
+            || sustained_close_vocal);
 
     (strong_close_voice_start, continuing_own_speech)
 }
@@ -4800,6 +4806,72 @@ mod dsp_probe {
         assert!(
             g <= 0.05,
             "Gate release must attenuate >=26 dB within 70ms (got gain={g:.4})"
+        );
+    }
+
+    #[test]
+    fn voice_gate_holds_sustained_loud_vocals_without_false_opens() {
+        let gate = NoiseGateConfig {
+            enabled: true,
+            threshold_db: -45.0,
+            auto_enabled: true,
+            auto_offset_db: 10.0,
+            speech_only: true,
+        };
+
+        // adaptive_start_db = clamp(-58 + 10, -50, -38) = -48.0
+
+        // 1. hysteresis_open=true, loud close-mic voice, zero VAD/prim, df_lsnr low →
+        //    sustained_close_vocal guard keeps gate open (no false cutoff on loud vowels)
+        let (_, hold_loud) = evaluate_voice_gate_frame(
+            -18.0,  // frame_rms_db >> adaptive_start_db + 8 = -40
+            -58.0,  // post_floor_db
+            &gate,
+            true,   // hysteresis_open
+            0.0,    // aligned_vad = 0
+            0.0,    // aligned_prim = 0
+            0.0,    // onset_vad
+            0.0,    // onset_prim
+            -10.0,  // df_lsnr_cur = -10 (below fricative threshold of 6)
+        );
+        assert!(
+            hold_loud,
+            "Sustained loud close-mic vocals must stay open even when AI VAD/prim adapt to zero"
+        );
+
+        // 2. Same loud frame but hysteresis_open=false → must NOT false-open from silence
+        let (start_silent, _) = evaluate_voice_gate_frame(
+            -18.0,
+            -58.0,
+            &gate,
+            false, // hysteresis_open = false
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            -10.0,
+        );
+        assert!(
+            !start_silent,
+            "Gate must never false-open from silence without AI voice confidence"
+        );
+
+        // 3. Quiet room tail (frame_rms_db = -48 << adaptive_start_db + 8 = -40)
+        //    must still drop promptly even with hysteresis_open=true
+        let (_, hold_quiet) = evaluate_voice_gate_frame(
+            -48.0,  // well below adaptive_start_db + 8 = -40
+            -58.0,
+            &gate,
+            true,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        );
+        assert!(
+            !hold_quiet,
+            "Quiet room tail must still drop promptly (no lingering on reverb)"
         );
     }
 
