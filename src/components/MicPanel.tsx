@@ -22,6 +22,9 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { biquadMagDb } from "../utils/eqMath";
+
+const IS_LINUX =
+  typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent);
 import type {
   AudioDeviceInfo,
   AudioRecoveryEvent,
@@ -1097,8 +1100,8 @@ export default function MicPanel() {
 
   return (
     <div className="space-y-4 text-zinc-100">
-      {/* 1-Time Bundled Global Mic Virtual Cable Setup Banner */}
-      {outputs.length > 0 && !dedicatedMicCable && (
+      {/* 1-Time Bundled Global Mic Virtual Cable Setup Banner (Windows only — Linux auto-provisions PipeWire virtual mic) */}
+      {!IS_LINUX && outputs.length > 0 && !dedicatedMicCable && (
         <div className="bg-indigo-500/15 border border-indigo-400/35 rounded-xl px-4 py-3 flex flex-col gap-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -1345,41 +1348,68 @@ export default function MicPanel() {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          <div className={IS_LINUX ? "grid grid-cols-1 gap-3.5" : "grid grid-cols-1 md:grid-cols-2 gap-3.5"}>
             <div className="bg-[#11141a] border border-white/[0.07] rounded-xl p-3.5 space-y-2.5">
               <div className="font-bold text-emerald-300">
-                1. Bundled Global Mic Driver — &ldquo;Global Mic (Streamer Kit Mic)&rdquo;
+                {IS_LINUX
+                  ? "Linux PipeWire Virtual Mic — Streamer_Kit_Mic"
+                  : '1. Bundled Global Mic Driver — "Global Mic (Streamer Kit Mic)"'}
               </div>
               <p className="text-[11px] text-zinc-400 leading-relaxed">
-                Dedicated exclusively for your AI-filtered voice in{" "}
-                <strong className="text-zinc-200">Discord, OBS, Meld Studio &amp; games</strong>.
-                Runs independently alongside{" "}
-                <strong className="text-zinc-200">Stream Audio (Streamer Kit)</strong> (used in
-                Audio Router) and keeps your default headset &amp; physical mic untouched.
+                {IS_LINUX ? (
+                  <>
+                    Automatically created in PipeWire/PulseAudio at 48 kHz (no driver install
+                    needed). Select{" "}
+                    <strong className="text-zinc-200">Streamer_Kit_Mic</strong> as your input in{" "}
+                    <strong className="text-zinc-200">Discord, OBS &amp; games</strong>.
+                  </>
+                ) : (
+                  <>
+                    Dedicated exclusively for your AI-filtered voice in{" "}
+                    <strong className="text-zinc-200">Discord, OBS, Meld Studio &amp; games</strong>.
+                    Runs independently alongside{" "}
+                    <strong className="text-zinc-200">Stream Audio (Streamer Kit)</strong> (used in
+                    Audio Router) and keeps your default headset &amp; physical mic untouched.
+                  </>
+                )}
               </p>
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                <button
-                  type="button"
-                  disabled={provisioningMicDriver}
-                  onClick={handleInstallMicDriver}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 font-bold text-white"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  {provisioningMicDriver
-                    ? "Provisioning..."
-                    : dedicatedMicCable
-                    ? "Re-Verify Driver & Name"
-                    : "Install Global Mic Driver"}
-                </button>
-                <button
-                  type="button"
-                  disabled={repairingCable || (!isVirtualCableSelected && !dedicatedMicCable)}
-                  onClick={handleRepairCableSync}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 font-semibold text-cyan-200 disabled:opacity-50"
-                >
-                  <Wrench className="w-3.5 h-3.5 text-cyan-300" />
-                  {repairingCable ? "Syncing..." : "Fix 48kHz Sync"}
-                </button>
+                {!IS_LINUX && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={provisioningMicDriver}
+                      onClick={handleInstallMicDriver}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 font-bold text-white"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      {provisioningMicDriver
+                        ? "Provisioning..."
+                        : dedicatedMicCable
+                        ? "Re-Verify Driver & Name"
+                        : "Install Global Mic Driver"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={repairingCable || (!isVirtualCableSelected && !dedicatedMicCable)}
+                      onClick={handleRepairCableSync}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 font-semibold text-cyan-200 disabled:opacity-50"
+                    >
+                      <Wrench className="w-3.5 h-3.5 text-cyan-300" />
+                      {repairingCable ? "Syncing..." : "Fix 48kHz Sync"}
+                    </button>
+                  </>
+                )}
+                {IS_LINUX && (
+                  <button
+                    type="button"
+                    onClick={() => invoke("open_sound_control_panel").catch(() => {})}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 font-semibold text-zinc-200"
+                    title="Open Linux Sound Settings"
+                  >
+                    Sound Settings
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleRescanMicDevices}
@@ -1391,6 +1421,7 @@ export default function MicPanel() {
               </div>
             </div>
 
+            {!IS_LINUX && (
             <div className="bg-[#11141a] border border-white/[0.07] rounded-xl p-3.5 space-y-2.5">
               <div className="font-bold text-cyan-300">
                 2. Custom Name in Windows (Discord / OBS / Games)
@@ -1440,6 +1471,7 @@ export default function MicPanel() {
                 </button>
               </div>
             </div>
+            )}
           </div>
         </div>
       )}
@@ -1482,7 +1514,11 @@ export default function MicPanel() {
           <button
             onClick={() => handleSetHwMicVol(80, true)}
             className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-[11px] font-bold text-white"
-            title="Set Windows hardware mic volume to 80% and keep it locked (never touches CABLE Output)"
+            title={
+              IS_LINUX
+                ? "Set system hardware mic volume to 80% and keep it locked (never touches virtual sinks)"
+                : "Set Windows hardware mic volume to 80% and keep it locked (never touches CABLE Output)"
+            }
           >
             80% Sweet Spot
           </button>
@@ -1609,7 +1645,11 @@ export default function MicPanel() {
                     ? "bg-amber-500/10 border-amber-500/30 text-amber-200"
                     : "bg-black/20 border-white/5 text-zinc-400"
                 }`}
-                title="WASAPI output buffer underruns (smoothed click-free)"
+                title={
+                  IS_LINUX
+                    ? "PipeWire/PulseAudio output buffer underruns"
+                    : "WASAPI output buffer underruns (smoothed click-free)"
+                }
               >
                 Underruns: {underruns}
               </span>

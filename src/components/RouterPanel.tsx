@@ -4,6 +4,9 @@ import {
   safeInvoke as invoke,
   safeListen as listen,
 } from "../utils/tauriBridge";
+
+const IS_LINUX =
+  typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent);
 import {
   Headphones,
   Radio,
@@ -1516,40 +1519,65 @@ export default function RouterPanel() {
                   the AI Mic tab) carries your voice independently into Discord, OBS &amp; games.
                 </span>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              <div className={IS_LINUX ? "grid grid-cols-1 gap-3.5" : "grid grid-cols-1 md:grid-cols-2 gap-3.5"}>
               {/* Step 1: Bundled Pre-Configured Stream Audio Driver */}
               <div className="bg-[#0d1017] border border-white/[0.07] rounded-xl p-3.5 space-y-2.5">
                 <div className="font-bold text-emerald-300">
-                  Bundled Driver — &ldquo;Stream Audio (Streamer Kit)&rdquo;
+                  {IS_LINUX
+                    ? "Linux PipeWire Stream Sink — Streamer_Kit_Stream_Mix"
+                    : 'Bundled Driver — "Stream Audio (Streamer Kit)"'}
                 </div>
                 <p className="text-[11px] text-zinc-400 leading-relaxed">
-                  Bundled directly inside <span className="font-mono text-zinc-300">drivers/</span> for your installer! Installs silently, keeps your headphones &amp; physical mic untouched, and pre-names the device{" "}
-                  <strong className="text-zinc-100">Stream Audio (Streamer Kit)</strong> for OBS &amp; Meld Studio.
+                  {IS_LINUX ? (
+                    <>
+                      Native PipeWire/PulseAudio virtual sink at 48 kHz (no driver install needed).
+                      Capture <strong className="text-zinc-100">Monitor of Streamer_Kit_Stream_Mix</strong> in OBS for your separated stream audio.
+                    </>
+                  ) : (
+                    <>
+                      Bundled directly inside <span className="font-mono text-zinc-300">drivers/</span> for your installer! Installs silently, keeps your headphones &amp; physical mic untouched, and pre-names the device{" "}
+                      <strong className="text-zinc-100">Stream Audio (Streamer Kit)</strong> for OBS &amp; Meld Studio.
+                    </>
+                  )}
                 </p>
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    disabled={provisioningDriver}
-                    onClick={handleInstallBundledDriver}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-bold text-white"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    {provisioningDriver
-                      ? "Provisioning..."
-                      : hasPreinstalledStreamCable
-                      ? "Re-Verify Driver & Name"
-                      : "Install Bundled Driver"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={syncingCable}
-                    onClick={handleRepairCableSync}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 font-semibold text-cyan-200 disabled:opacity-50"
-                    title="Force-match Playback & Recording endpoints to identical 48 kHz stereo and disable Enhancements/Exclusive Mode"
-                  >
-                    <Wrench className="w-3.5 h-3.5 text-cyan-300" />
-                    {syncingCable ? "Syncing..." : "Fix 48kHz Sync"}
-                  </button>
+                  {!IS_LINUX && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={provisioningDriver}
+                        onClick={handleInstallBundledDriver}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-bold text-white"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        {provisioningDriver
+                          ? "Provisioning..."
+                          : hasPreinstalledStreamCable
+                          ? "Re-Verify Driver & Name"
+                          : "Install Bundled Driver"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={syncingCable}
+                        onClick={handleRepairCableSync}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 font-semibold text-cyan-200 disabled:opacity-50"
+                        title="Force-match Playback & Recording endpoints to identical 48 kHz stereo and disable Enhancements/Exclusive Mode"
+                      >
+                        <Wrench className="w-3.5 h-3.5 text-cyan-300" />
+                        {syncingCable ? "Syncing..." : "Fix 48kHz Sync"}
+                      </button>
+                    </>
+                  )}
+                  {IS_LINUX && (
+                    <button
+                      type="button"
+                      onClick={() => invoke("open_sound_control_panel").catch(() => {})}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 font-semibold text-zinc-200"
+                      title="Open Linux Sound Settings"
+                    >
+                      Sound Settings
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => refreshRouter()}
@@ -1561,7 +1589,8 @@ export default function RouterPanel() {
                 </div>
               </div>
 
-              {/* Step 2: Rename Cable to Anything Easy ("Stream Mix") */}
+              {/* Step 2: Rename Cable to Anything Easy ("Stream Mix") — Windows only */}
+              {!IS_LINUX && (
               <div className="bg-[#0d1017] border border-white/[0.07] rounded-xl p-3.5 space-y-2.5">
                 <div className="font-bold text-cyan-300">
                   Step 2 — Give It a Clear Name (Shows Inside Meld Studio!)
@@ -1630,6 +1659,7 @@ export default function RouterPanel() {
                   </div>
                 )}
               </div>
+              )}
               </div>
             </div>
           )}

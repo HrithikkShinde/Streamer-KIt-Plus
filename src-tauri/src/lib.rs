@@ -2727,6 +2727,53 @@ pub fn run() {
                 });
             }
 
+            // 0a. Linux: silently ensure PipeWire/PulseAudio virtual nodes exist at startup and
+            // auto-emit `audio-devices-changed` whenever USB mics/headsets hotplug or change profiles.
+            #[cfg(target_os = "linux")]
+            {
+                let handle_pa = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = tokio::task::spawn_blocking(|| {
+                        let _ = router::cable::run_bundled_driver_provisioner("Global Mic");
+                    })
+                    .await;
+                    let _ = handle_pa.emit("audio-devices-changed", ());
+
+                    let mut last_sig: Option<String> = None;
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                        let sig = tokio::task::spawn_blocking(|| {
+                            let s = std::process::Command::new("pactl")
+                                .env("LC_ALL", "C")
+                                .args(["list", "short", "sources"])
+                                .output()
+                                .ok()
+                                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                                .unwrap_or_default();
+                            let k = std::process::Command::new("pactl")
+                                .env("LC_ALL", "C")
+                                .args(["list", "short", "sinks"])
+                                .output()
+                                .ok()
+                                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                                .unwrap_or_default();
+                            format!("{s}\n---\n{k}")
+                        })
+                        .await
+                        .unwrap_or_default();
+
+                        if let Some(ref prev) = last_sig {
+                            if *prev != sig && !sig.trim().is_empty() {
+                                let _ = handle_pa.emit("audio-devices-changed", ());
+                            }
+                        }
+                        if !sig.trim().is_empty() {
+                            last_sig = Some(sig);
+                        }
+                    }
+                });
+            }
+
             // 0. Deferred AI Mic auto-start (off the main thread, strictly after AudioRouter exists)
             if let Some((auto_in, auto_out)) = mic_setup.auto_start_devices() {
                 let mic_auto = mic_setup.clone();

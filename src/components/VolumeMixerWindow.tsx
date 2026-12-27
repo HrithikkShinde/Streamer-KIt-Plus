@@ -167,7 +167,7 @@ function MiniVerticalFader({
         aria-orientation="vertical"
         title={
           lockedByIem
-            ? "Windows volume locked at 100% while Discord IEM Pad is active (saved level applies when IEM Pad is turned off)"
+            ? "App volume locked at 100% while Discord IEM Pad is active (saved level applies when IEM Pad is turned off)"
             : `${ariaLabel}: ${muted ? "Muted" : `${pct}%`}`
         }
         onKeyDown={(e) => {
