@@ -46,6 +46,208 @@ fn boost_realtime_audio_thread() {
 }
 
 #[cfg(target_os = "linux")]
+mod pulse_simple {
+    use std::ffi::{c_char, c_int, c_void, CString};
+
+    const PA_SAMPLE_FLOAT32LE: i32 = 5;
+    const PA_STREAM_PLAYBACK: i32 = 1;
+    const PA_STREAM_RECORD: i32 = 2;
+
+    #[repr(C)]
+    struct PaSampleSpec {
+        format: i32,
+        rate: u32,
+        channels: u8,
+    }
+
+    #[repr(C)]
+    struct PaBufferAttr {
+        maxlength: u32,
+        tlength: u32,
+        prebuf: u32,
+        minreq: u32,
+        fragsize: u32,
+    }
+
+    #[repr(C)]
+    struct PaSimple {
+        _private: [u8; 0],
+    }
+
+    #[link(name = "pulse-simple")]
+    extern "C" {
+        fn pa_simple_new(
+            server: *const c_char,
+            name: *const c_char,
+            dir: i32,
+            dev: *const c_char,
+            stream_name: *const c_char,
+            ss: *const PaSampleSpec,
+            map: *const c_void,
+            attr: *const PaBufferAttr,
+            error: *mut c_int,
+        ) -> *mut PaSimple;
+        fn pa_simple_read(
+            s: *mut PaSimple,
+            data: *mut c_void,
+            bytes: usize,
+            error: *mut c_int,
+        ) -> c_int;
+        fn pa_simple_write(
+            s: *mut PaSimple,
+            data: *const c_void,
+            bytes: usize,
+            error: *mut c_int,
+        ) -> c_int;
+        fn pa_simple_free(s: *mut PaSimple);
+    }
+
+    pub struct PulseSimpleStream {
+        raw: *mut PaSimple,
+    }
+
+    // SAFETY: PaSimple handle is owned exclusively by one audio worker thread.
+    unsafe impl Send for PulseSimpleStream {}
+
+    impl Drop for PulseSimpleStream {
+        fn drop(&mut self) {
+            if !self.raw.is_null() {
+                unsafe {
+                    pa_simple_free(self.raw);
+                }
+                self.raw = std::ptr::null_mut();
+            }
+        }
+    }
+
+    impl PulseSimpleStream {
+        pub fn open_record(
+            device: Option<&str>,
+            rate: u32,
+            channels: u8,
+            frag_frames: u32,
+        ) -> Result<Self, String> {
+            let app = CString::new("Streamer Kit").map_err(|e| e.to_string())?;
+            let stream = CString::new("AI Mic Input").map_err(|e| e.to_string())?;
+            let dev_c = match device.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(d) => Some(CString::new(d).map_err(|e| e.to_string())?),
+                None => None,
+            };
+            let ss = PaSampleSpec {
+                format: PA_SAMPLE_FLOAT32LE,
+                rate,
+                channels,
+            };
+            let frag_bytes = frag_frames.saturating_mul(channels as u32).saturating_mul(4);
+            let attr = PaBufferAttr {
+                maxlength: u32::MAX,
+                tlength: u32::MAX,
+                prebuf: u32::MAX,
+                minreq: u32::MAX,
+                fragsize: frag_bytes,
+            };
+            let mut err: c_int = 0;
+            let raw = unsafe {
+                pa_simple_new(
+                    std::ptr::null(),
+                    app.as_ptr(),
+                    PA_STREAM_RECORD,
+                    dev_c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+                    stream.as_ptr(),
+                    &ss,
+                    std::ptr::null(),
+                    &attr,
+                    &mut err,
+                )
+            };
+            if raw.is_null() {
+                return Err(format!("Failed to open PipeWire/PulseAudio mic input (code {err})"));
+            }
+            Ok(Self { raw })
+        }
+
+        pub fn open_playback(
+            device: Option<&str>,
+            rate: u32,
+            channels: u8,
+            target_frames: u32,
+        ) -> Result<Self, String> {
+            let app = CString::new("Streamer Kit").map_err(|e| e.to_string())?;
+            let stream = CString::new("AI Mic Virtual Output").map_err(|e| e.to_string())?;
+            let dev_c = match device.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(d) => Some(CString::new(d).map_err(|e| e.to_string())?),
+                None => None,
+            };
+            let ss = PaSampleSpec {
+                format: PA_SAMPLE_FLOAT32LE,
+                rate,
+                channels,
+            };
+            let tlen_bytes = target_frames.saturating_mul(channels as u32).saturating_mul(4);
+            let attr = PaBufferAttr {
+                maxlength: u32::MAX,
+                tlength: tlen_bytes,
+                prebuf: u32::MAX,
+                minreq: u32::MAX,
+                fragsize: u32::MAX,
+            };
+            let mut err: c_int = 0;
+            let raw = unsafe {
+                pa_simple_new(
+                    std::ptr::null(),
+                    app.as_ptr(),
+                    PA_STREAM_PLAYBACK,
+                    dev_c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+                    stream.as_ptr(),
+                    &ss,
+                    std::ptr::null(),
+                    &attr,
+                    &mut err,
+                )
+            };
+            if raw.is_null() {
+                return Err(format!("Failed to open PipeWire/PulseAudio output sink (code {err})"));
+            }
+            Ok(Self { raw })
+        }
+
+        pub fn read_f32(&mut self, buf: &mut [f32]) -> Result<(), String> {
+            let mut err: c_int = 0;
+            let rc = unsafe {
+                pa_simple_read(
+                    self.raw,
+                    buf.as_mut_ptr() as *mut c_void,
+                    std::mem::size_of_val(buf),
+                    &mut err,
+                )
+            };
+            if rc < 0 {
+                Err(format!("PipeWire/PulseAudio mic read error (code {err})"))
+            } else {
+                Ok(())
+            }
+        }
+
+        pub fn write_f32(&mut self, buf: &[f32]) -> Result<(), String> {
+            let mut err: c_int = 0;
+            let rc = unsafe {
+                pa_simple_write(
+                    self.raw,
+                    buf.as_ptr() as *const c_void,
+                    std::mem::size_of_val(buf),
+                    &mut err,
+                )
+            };
+            if rc < 0 {
+                Err(format!("PipeWire/PulseAudio output write error (code {err})"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn boost_realtime_audio_thread() {
     unsafe {
         // Best-effort lower nice value for DSP thread; ignored if unprivileged.
@@ -2809,6 +3011,205 @@ impl MicEngine {
         let monitor_pull_dsp = self.monitor_pull_samples.clone();
 
         let join_handle = std::thread::spawn(move || {
+            #[cfg(target_os = "linux")]
+            {
+                // Direct 48 kHz F32 libpulse-simple path on Linux (PipeWire & PulseAudio):
+                // bypasses the ALSA bridge completely so streams bind strictly to the chosen
+                // physical mic and virtual sink (zero speaker echo, zero ALSA underruns).
+                boost_realtime_audio_thread();
+
+                let in_node = input_name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .and_then(|wanted| Self::resolve_linux_pulse_node("sources", wanted));
+                let in_label = input_name
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Default Mic".into());
+
+                let wanted_out = output_name
+                    .as_deref()
+                    .filter(|n| !n.is_empty() && *n != "None (Metering Only)");
+                let out_node = wanted_out
+                    .and_then(|wanted| Self::resolve_linux_pulse_node("sinks", wanted));
+                if wanted_out.is_some() && out_node.is_none() {
+                    let _ = ready_tx.send(Err(format!(
+                        "Output device '{}' not found in PipeWire/PulseAudio",
+                        wanted_out.unwrap_or("")
+                    )));
+                    return;
+                }
+
+                let mut pa_in = match pulse_simple::PulseSimpleStream::open_record(
+                    in_node.as_deref(),
+                    48_000,
+                    1,
+                    FRAME_SIZE as u32,
+                ) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                        return;
+                    }
+                };
+
+                let mut pa_out = if let Some(ref sink) = out_node {
+                    match pulse_simple::PulseSimpleStream::open_playback(
+                        Some(sink.as_str()),
+                        48_000,
+                        2,
+                        (FRAME_SIZE * 2) as u32,
+                    ) {
+                        Ok(s) => Some(s),
+                        Err(e) => {
+                            let _ = ready_tx.send(Err(e));
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                let mut dsp = MicDspProcessor::new();
+                let mut cached_ver = settings_version.load(Ordering::Relaxed);
+                let mut cfg_snapshot = settings
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let silent_in = [0.0_f32; FRAME_SIZE];
+                let mut silent_out = [0.0_f32; FRAME_SIZE];
+                for _ in 0..3 {
+                    dsp.process_frame(&silent_in, &mut silent_out, &cfg_snapshot, cached_ver);
+                }
+
+                let _ = (
+                    &low_lat_flag,
+                    &underrun_cnt_arc,
+                    &backlog_trim_arc,
+                    &flush_flag_dsp,
+                    &monitor_pull_dsp,
+                );
+                let has_out = pa_out.is_some();
+                has_out_stream_flag.store(has_out, Ordering::SeqCst);
+                running.store(true, Ordering::Relaxed);
+                if let Ok(mut rs) = route_status.lock() {
+                    *rs = match wanted_out {
+                        Some(o) => format!(
+                            "{in_label} (48000 Hz PipeWire) -> Dedicated Thread [DeepFilterNet3+RNNoise+Hush-AVX2] -> {o} (48000 Hz F32 Direct)"
+                        ),
+                        None => format!(
+                            "{in_label} (48000 Hz PipeWire) -> Dedicated Thread [DeepFilterNet3+RNNoise+Hush-AVX2] (Metering Only)"
+                        ),
+                    };
+                }
+                let _ = ready_tx.send(Ok(()));
+
+                let mut frame_in = [0.0_f32; FRAME_SIZE];
+                let mut frame_out = [0.0_f32; FRAME_SIZE];
+                let mut stereo_out = [0.0_f32; FRAME_SIZE * 2];
+                let mut dsp_ms_ema: f32 = 1.0;
+
+                loop {
+                    if rx.try_recv().is_ok() {
+                        break;
+                    }
+                    if let Err(err) = pa_in.read_f32(&mut frame_in) {
+                        if let Ok(mut m) = last_stream_err.lock() {
+                            *m = Some(err);
+                        }
+                        stream_err_flag.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    in_ticks_arc.fetch_add(1, Ordering::Relaxed);
+
+                    let mut in_peak = 0.0_f32;
+                    for &s in &frame_in {
+                        in_peak = in_peak.max(s.abs());
+                    }
+                    in_bits.store((20.0 * (in_peak + 1e-6).log10()).to_bits(), Ordering::Relaxed);
+
+                    let ver = settings_version.load(Ordering::Relaxed);
+                    if ver != cached_ver {
+                        cfg_snapshot = settings
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        cached_ver = ver;
+                    }
+
+                    let t0 = std::time::Instant::now();
+                    dsp.process_frame(&frame_in, &mut frame_out, &cfg_snapshot, ver);
+                    let frame_ms = t0.elapsed().as_secs_f32() * 1000.0;
+                    dsp_ms_ema = dsp_ms_ema * 0.80 + frame_ms * 0.20;
+
+                    if muted_flag.load(Ordering::Relaxed) {
+                        frame_out.fill(0.0);
+                    }
+
+                    let mut out_peak = 0.0_f32;
+                    for (i, &s) in frame_out.iter().enumerate() {
+                        out_peak = out_peak.max(s.abs());
+                        stereo_out[i * 2] = s;
+                        stereo_out[i * 2 + 1] = s;
+                    }
+
+                    if let Some(ref mut out_s) = pa_out {
+                        if let Err(err) = out_s.write_f32(&stereo_out) {
+                            if let Ok(mut m) = last_stream_err.lock() {
+                                *m = Some(err);
+                            }
+                            stream_err_flag.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                        out_ticks_arc.fetch_add(1, Ordering::Relaxed);
+                    }
+
+                    if monitor_enabled_dsp.load(Ordering::Relaxed) {
+                        if let Ok(mut mq) = monitor_ring_dsp.lock() {
+                            if mq.len() > FRAME_SIZE * 4 {
+                                let drop_n = mq.len() - FRAME_SIZE * 2;
+                                for _ in 0..drop_n {
+                                    mq.pop_front();
+                                }
+                            }
+                            mq.extend(frame_out.iter().copied());
+                        }
+                    }
+
+                    out_bits.store((20.0 * (out_peak + 1e-6).log10()).to_bits(), Ordering::Relaxed);
+                    floor_bits.store(
+                        (20.0 * (dsp.noise_floor_rms + 1e-6).log10()).to_bits(),
+                        Ordering::Relaxed,
+                    );
+                    gr_bits.store(dsp.last_gain_reduction_db.to_bits(), Ordering::Relaxed);
+                    ds_bits.store(dsp.deess_gr_db.to_bits(), Ordering::Relaxed);
+                    agc_bits.store(dsp.agc_gain_db.to_bits(), Ordering::Relaxed);
+                    lufs_bits.store(dsp.last_lufs.to_bits(), Ordering::Relaxed);
+                    vad_bits.store(dsp.last_vad_prob.to_bits(), Ordering::Relaxed);
+                    lsnr_bits.store(dsp.last_lsnr_db.to_bits(), Ordering::Relaxed);
+                    prim_bits.store(dsp.last_primary_prob.to_bits(), Ordering::Relaxed);
+                    gate_open.store(dsp.last_gate_open, Ordering::Relaxed);
+
+                    let algo_ms = estimate_algo_latency_ms(&cfg_snapshot);
+                    let in_ms = 10.0_f32;
+                    let out_ms = if has_out { 10.0_f32 } else { 0.0_f32 };
+                    let total_ms = in_ms + dsp_ms_ema + algo_ms + out_ms;
+                    in_buf_ms_bits.store(in_ms.to_bits(), Ordering::Relaxed);
+                    dsp_ms_bits.store(dsp_ms_ema.to_bits(), Ordering::Relaxed);
+                    algo_ms_bits.store(algo_ms.to_bits(), Ordering::Relaxed);
+                    out_buf_ms_bits.store(out_ms.to_bits(), Ordering::Relaxed);
+                    total_lat_ms_bits.store(total_ms.to_bits(), Ordering::Relaxed);
+                }
+
+                drop(pa_out);
+                drop(pa_in);
+                has_out_stream_flag.store(false, Ordering::SeqCst);
+                running.store(false, Ordering::Relaxed);
+                return;
+            }
+
+            #[cfg(not(target_os = "linux"))]
+            {
             let host = cpal::default_host();
 
             #[cfg(target_os = "linux")]
@@ -3840,6 +4241,7 @@ impl MicEngine {
             let _ = dsp_worker.join();
             has_out_stream_flag.store(false, Ordering::SeqCst);
             running.store(false, Ordering::Relaxed);
+            }
         });
 
         let res = ready_rx
