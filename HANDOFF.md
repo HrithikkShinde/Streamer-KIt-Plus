@@ -4,7 +4,7 @@
 Ship one unified **Streamer Kit** codebase natively on **Windows (`.exe`) + Linux (`.AppImage` / `.deb` / `.rpm`)**, keeping 100% of the cross-platform AI Mic DSP (DeepFilterNet3, Hush Vani, RNNoise, 9-stage broadcast chain) and adding a universal Linux backend (PulseAudio/PipeWire protocol, MPRIS D-Bus, XDG standards, Wayland/X11 polish).
 
 ## Architecture / Key Files
-- **Frontend:** React 18 + TypeScript + Vite 6 + Tailwind (`src/`) · Vitest (26/26 green) + ESLint.
+- **Frontend:** React 18 + TypeScript + Vite 6 + Tailwind (`src/`) · Vitest (27/27 green) + ESLint.
 - **Backend:** Rust + Tauri v2 (`src-tauri/src/`):
   - `mic/mod.rs` — 48 kHz AI Mic Filter + 9-stage broadcast DSP + Linux RT `setpriority`.
   - `router/` (`mod.rs`, `cable.rs`, `loopback.rs`) — Dual-Mix Audio Router (Windows WASAPI/VB-Audio; Linux PulseAudio/PipeWire via `pactl`).
@@ -19,24 +19,16 @@ Ship one unified **Streamer Kit** codebase natively on **Windows (`.exe`) + Linu
 - `npm run lint` — ESLint (`eslint src`)
 - `npm run build` — `tsc && vite build`
 - `~/.cargo/bin/cargo test --offline --manifest-path src-tauri/Cargo.toml` — Rust unit tests
+- `bash -n scripts/build-linux.sh` — packaging script syntax gate
 
 ## Done
 - **Tasks `001`–`007`:** Windows features, audits, security hardening, Stream Audio hijack fix (`v0.1.36`).
-- **Task `008` (Linux Core):** Cross-platform `.cargo/config.toml`, XDG config/autostart + `/proc` Discord/OBS detection (`settings/mod.rs`), MPRIS D-Bus Now Playing (`media/mod.rs`), Linux RT mic thread priority (`mic/mod.rs`).
-- **Task `009` (Linux Virtual Mic + Mic Gain Guard):**
-  - `router/cable.rs` — pure helpers `sanitize_pulse_node_name`, `parse_pactl_short_names`; Linux `run_bundled_driver_provisioner` (provisions `streamer_kit_mic_sink` + `streamer_kit_stream_mix` sinks and `streamer_kit_mic` remap source at 48 kHz stereo via `module-null-sink` / `module-remap-source`), Linux `ensure_virtual_cable_matched_48k` / `repair_virtual_cable_sync`, Linux `open_windows_sound_panel`. All via `Command::new("pactl")` + `LC_ALL=C`, discrete args only, zero `sh -c`, zero `unwrap()` on subprocess output.
-  - `settings/mod.rs` — pure `parse_pactl_volume_pct`; Linux `get_or_set_physical_mic_volume` (clamped `0..=100`, `set-source-volume`, read-back).
-- **Task `010` (Linux Audio Router):**
-  - `router/mod.rs` — Linux `apply_windows_session_volumes` (PID/binary match via `pactl list sink-inputs`), `read_default_render_endpoint_info`, `set_default_render_endpoint_db` (`db_to_pactl_pct` → `@DEFAULT_SINK@`). Fallback gates `#[cfg(not(any(windows, target_os = "linux")))]`.
-- **Task `011` (Linux Updater + Chat Overlay Click-Through):**
-  - `updater/mod.rs` — new pure helpers `is_linux_installer_filename` (trims, `12..=140` chars, rejects `/ \ ..`, ASCII-alnum + `-_.` only, prefix `streamer-kit`/`streamerkit`, suffix `.appimage`/`.deb`/`.rpm`) and `pick_platform_asset_index` (Linux: `.AppImage` > `.deb` > `.rpm`; Windows: first valid `.exe`, ignoring Linux packages). `is_valid_installer_filename` now accepts Linux packages (Windows check untouched), so `parse_trusted_release_download_url` trusts Linux release URLs. `check_github_releases` selects assets via `pick_platform_asset_index(names, cfg!(target_os = "linux"))` after the trusted-URL filter. `resolve_update_staging_dir` prefers `$XDG_CACHE_HOME/streamer-kit/updates` → `$HOME/.cache/streamer-kit/updates` → temp fallback. `prune_stale_installers` also removes stale `streamer-kit*`/`streamerkit*` `.appimage`/`.deb`/`.rpm`/`.part` files. `download_and_launch_installer` keeps the original asset filename on Linux, gates the MZ/PE header check to `#[cfg(windows)]`, and on Linux chmods `.appimage` downloads `0o755` (best-effort, `PermissionsExt`) with a launch/install instruction message; `#[cfg(not(any(windows, target_os = "linux")))]` fallback kept. 2 new unit tests (`validates_linux_installer_filenames_and_rejects_scripts`, `picks_platform_specific_release_asset`).
-  - `lib.rs` — all three chat-overlay click-through sites now call `win.set_ignore_cursor_events(clickthrough)` under `#[cfg(target_os = "linux")]` (`let _ = hide;` kept where `hide` is unused on Wayland/X11); `#[cfg(not(any(windows, target_os = "linux")))]` no-op fallback kept. Zero `#[cfg(windows)]` lines changed; zero new Cargo crates.
-  - Verified: **49/49 Rust tests**, **26/26 Vitest**, **ESLint clean**, `tsc && vite build` green (combined command exit 0).
-- **Task `012` (Linux Packaging + Dual-OS CI):**
-  - `src-tauri/tauri.conf.json` — `bundle` section enabled: `targets: [deb, appimage, rpm]`, `category: AudioVideo`, `shortDescription`, `icon: ["icons/icon.png"]` (only real file in `src-tauri/icons/` besides `icon.ico`), `linux.deb.depends: [libwebkit2gtk-4.1-0, libayatana-appindicator3-1, libdbus-1-3, pulseaudio-utils]`. `app`, `build`, `security` untouched.
-  - `.github/workflows/build-linux-packages.yml` — new `ubuntu-24.04` workflow (push to main/master + `workflow_dispatch`): checkout@v4, setup-node@v4 (Node 22), setup-bun@v2, dtolnay/rust-toolchain@stable, cache@v4; installs `libwebkit2gtk-4.1-dev` etc.; runs `bun install --frozen-lockfile`, `bun x tsc --noEmit`, lint, test, `cargo test --lib`; builds `bun run tauri build -- --bundles deb,appimage,rpm` with `STREAMER_KIT_APP_VERSION=0.1.0`, `STREAMER_KIT_BUILD_TAG=v0.1.0-build.<run_number>`, `STREAMER_KIT_REPO_SLUG=${{ github.repository }}` (updater `option_env!` compile-time injection); uploads `.deb`/`.AppImage`/`.rpm` via upload-artifact@v4. Windows workflow untouched.
-  - `scripts/build-linux.sh` (executable) — `set -euo pipefail`; checks `node`/`npm`/`cargo`/`pkg-config` (+ `~/.cargo/bin` fallback) and pkg-config libs (`gtk+-3.0`, `glib-2.0`, `webkit2gtk-4.1`) with apt hint; runs `npm run build` + `npx tauri build --bundles "$@"` (default `deb,appimage`); prints output paths under `src-tauri/target/release/bundle/`.
-  - Verified: `bash -n` OK, JSON + YAML parse OK, **49/49 Rust tests** (`cargo test --offline`), **26/26 Vitest**, **ESLint clean**, `tsc && vite build` green (combined exit 0).
+- **Task `008` (Linux Core):** Cross-platform `.cargo/config.toml`, XDG config/autostart + `/proc` Discord/OBS detection, MPRIS D-Bus Now Playing, Linux RT mic thread priority.
+- **Task `009` (Linux Virtual Mic + Mic Gain Guard):** `router/cable.rs` provisioner (`streamer_kit_mic_sink` + `streamer_kit_stream_mix` sinks, `streamer_kit_mic` remap source @48 kHz stereo via `module-null-sink`/`module-remap-source`); `settings/mod.rs` `parse_pactl_volume_pct` + `get_or_set_physical_mic_volume`. All `pactl` via discrete args, `LC_ALL=C`, zero `sh -c`, zero `unwrap()` on subprocess output.
+- **Task `010` (Linux Audio Router):** `router/mod.rs` Linux `apply_windows_session_volumes` (PID/binary match via `pactl list sink-inputs`), `read_default_render_endpoint_info`, `set_default_render_endpoint_db`.
+- **Task `011` (Linux Updater + Chat Overlay Click-Through):** Linux installer filename/asset selection, trusted-URL + SHA-256 enforcement, XDG staging, AppImage `0o755` chmod (no auto-launch on Linux); overlay click-through via `set_ignore_cursor_events` on Linux.
+- **Task `012` (Linux Packaging + Dual-OS CI):** `tauri.conf.json` bundle (deb/appimage/rpm, `icons/icon.png`), `build-linux-packages.yml` (ubuntu-24.04, compile-time `STREAMER_KIT_*` env injection), `scripts/build-linux.sh`.
+- **Task `013` (Full Linux Port + v0.1.37 Merge Audit):** Read-only audit of `584c95b..HEAD` (73e6304). **Verdict: GO — 0 Critical / 0 High bugs.** All gates green: `bash -n` exit 0, **cargo 54/54**, **vitest 27/27**, ESLint clean, `tsc && vite build` green (1591 modules). ECC + Rattle checklists pass (no injection/traversal/unwrap-on-untrusted; clamping + non-finite sanitization + idempotent provisioners verified). Findings: **M-01** (Medium) Linux Dual-Mix VOD split inert — `pick_linux_vod_target_sink` (`router/mod.rs:2640`) / `move_linux_sink_input` (`:2656`) have no production callers; `streamer_kit_stream_mix` created but never routed to; per-app volume still works via `set-sink-input-volume`. **L-01** (Low) 7 dead-code warnings (`compute_timeline_secs`, `classify_latency_health`, `is_stream_cable_capture_hijack`, `pick_restore_capture_target_index`, `format_startup_command`, + 2 VOD helpers). Full report: `.devteam/out/013-audit.md`.
 
 ## Build on Linux
 ```bash
@@ -52,11 +44,13 @@ npm run test && npm run lint && npm run build
 ```
 
 ## Open Questions / Risks
-- `src-tauri/Cargo.lock`, `package-lock.json`, `src-tauri/gen/schemas/linux-schema.json` are currently untracked (intentionally left out of the task commit scope).
-- Wayland has no `WDA_EXCLUDEFROMCAPTURE` equivalent (Task `011` covers click-through only; OBS Window/Game Capture guidance + OBS Browser Source still pending).
-- Linux `.deb`/`.rpm` downloads are staged and SHA-verified but not auto-installed (message instructs the user to install the package); a future task could invoke `apt`/`dnf` or `pkexec`.
-- Task `010` should wire the provisioner into first-run setup UX and re-check PipeWire `pactl` compat (module load arguments differ slightly between PulseAudio and PipeWire-pactl).
-- `scripts/build-linux.sh` and the CI workflow have not yet been run end-to-end on a machine with `libwebkit2gtk-4.1-dev` installed (compile-only gates verified).
+- **M-01 (Medium):** Linux VOD split helpers are dead code — next task should wire `pick_linux_vod_target_sink`/`move_linux_sink_input` into the sink-input sync loop (or remove them + track the gap). Per-app volume/mute is unaffected.
+- **L-01 (Low):** 7 dead-code warnings in the Linux build; wire or gate helpers, no crate-level lint allows.
+- `src-tauri/Cargo.lock`, `package-lock.json`, `src-tauri/gen/schemas/linux-schema.json` untracked (intentionally outside task commit scope).
+- Wayland has no `WDA_EXCLUDEFROMCAPTURE` equivalent; OBS Window/Game Capture guidance + OBS Browser Source still pending.
+- Linux `.deb`/`.rpm` downloads are staged and SHA-verified but not auto-installed (user instruction message); future task could invoke `apt`/`dnf` or `pkexec`.
+- `scripts/build-linux.sh` + CI workflow not yet run end-to-end on a box with `libwebkit2gtk-4.1-dev` (compile-only gates verified).
+- PipeWire `pactl` compat re-check pending (module load args differ slightly from PulseAudio).
 
 ## Next Step
-- Tasks `001`–`012` complete. Next: run `scripts/build-linux.sh` end-to-end on an Ubuntu 24.04 box; OBS Window/Game Capture guidance + OBS Browser Source for Wayland capture; wire virtual-mic provisioner into first-run setup UX; re-check PipeWire `pactl` compat.
+- Wire the Linux VOD split into the router sync loop (M-01), clean dead-code warnings (L-01), run `scripts/build-linux.sh` end-to-end on Ubuntu 24.04, add OBS/Wayland capture guidance, wire virtual-mic provisioner into first-run setup UX.
