@@ -655,6 +655,12 @@ struct MicDspProcessor {
     lsnr_10ms: f32,
     primary_prob_smooth: f32,
 
+    // Horror-Game Scream Guard: 2-frame raw delay + blend ramp for sustained screams
+    df_raw_delay: [[f32; FRAME_SIZE]; 2],
+    df_raw_delay_idx: usize,
+    scream_consec_frames: u32,
+    scream_blend: f32,
+
     // Stage 2: Post-Denoiser 24 dB/oct Linkwitz-Riley Low-Cut HPF (85 Hz)
     lr4_hpf1: Biquad,
     lr4_hpf2: Biquad,
@@ -789,6 +795,10 @@ impl MicDspProcessor {
             prim_10ms: 0.0,
             lsnr_10ms: -15.0,
             primary_prob_smooth: 0.0,
+            df_raw_delay: [[0.0; FRAME_SIZE]; 2],
+            df_raw_delay_idx: 0,
+            scream_consec_frames: 0,
+            scream_blend: 0.0,
             lr4_hpf1,
             lr4_hpf2,
             lookahead_buf: [0.0; LOOKAHEAD_SAMPLES],
@@ -1089,9 +1099,54 @@ impl MicDspProcessor {
         for &s in &clean_buf {
             frame_sq += s * s;
         }
-        let frame_rms_db = 20.0 * ((frame_sq / FRAME_SIZE as f32).sqrt() + 1e-7).log10();
+        let mut frame_rms_db = 20.0 * ((frame_sq / FRAME_SIZE as f32).sqrt() + 1e-7).log10();
 
         let post_floor_db = 20.0 * (self.noise_floor_rms + 1e-7).log10();
+
+        // --- Horror-Game Scream Guard: DeepFilterNet3 falsely crushes sustained loud screams ---
+        let mut scream_active = false;
+        if use_deepfilter {
+            let aligned_raw_frame = self.df_raw_delay[self.df_raw_delay_idx];
+            self.df_raw_delay[self.df_raw_delay_idx] = declicked_buf;
+            self.df_raw_delay_idx = (self.df_raw_delay_idx + 1) % 2;
+
+            let mut raw_sq = 0.0_f32;
+            for &s in &aligned_raw_frame {
+                raw_sq += s * s;
+            }
+            let raw_rms_db = 20.0 * ((raw_sq / FRAME_SIZE as f32).sqrt() + 1e-7).log10();
+
+            let mut clean_sq = 0.0_f32;
+            for &s in &clean_buf {
+                clean_sq += s * s;
+            }
+            let clean_rms_db = 20.0 * ((clean_sq / FRAME_SIZE as f32).sqrt() + 1e-7).log10();
+
+            scream_active = update_scream_guard(
+                raw_rms_db,
+                clean_rms_db,
+                post_floor_db,
+                &mut self.scream_consec_frames,
+                &mut self.scream_blend,
+            );
+
+            if self.scream_blend > 0.001 {
+                for i in 0..FRAME_SIZE {
+                    clean_buf[i] = clean_buf[i] * (1.0 - self.scream_blend)
+                        + aligned_raw_frame[i] * self.scream_blend;
+                }
+                // Recompute so the Voice Gate sees the un-crushed scream!
+                let mut frame_sq = 0.0_f32;
+                for &s in &clean_buf {
+                    frame_sq += s * s;
+                }
+                frame_rms_db = 20.0 * ((frame_sq / FRAME_SIZE as f32).sqrt() + 1e-7).log10();
+            }
+        } else {
+            self.scream_consec_frames = 0;
+            self.scream_blend = 0.0;
+        }
+
         let (strong_close_voice_start, continuing_own_speech) = evaluate_voice_gate_frame(
             frame_rms_db,
             post_floor_db,
@@ -1104,7 +1159,7 @@ impl MicDspProcessor {
             df_lsnr_cur,
         );
 
-        if strong_close_voice_start || continuing_own_speech {
+        if strong_close_voice_start || continuing_own_speech || scream_active {
             self.hysteresis_open = true;
             self.speech_hold_frames = SPEECH_HOLD_FRAMES;
         } else if self.speech_hold_frames > 0 {
@@ -1476,6 +1531,36 @@ impl LinearResampler {
         self.pos -= len;
         self.prev = *self.scratch.last().unwrap_or(&0.0);
     }
+}
+
+/// Horror-game Scream Guard: detects sustained loud close-mic screams (>= 30 ms,
+/// >= -22 dBFS, >= +24 dB above room floor) that DeepFilterNet3 falsely suppresses by > 10 dB.
+/// Short 10-20 ms keyboard clicks / desk knocks NEVER reach 3 consecutive frames.
+fn update_scream_guard(
+    raw_rms_db: f32,
+    clean_rms_db: f32,
+    post_floor_db: f32,
+    consec_frames: &mut u32,
+    blend: &mut f32,
+) -> bool {
+    let is_loud_close = raw_rms_db.is_finite()
+        && post_floor_db.is_finite()
+        && raw_rms_db >= -22.0
+        && raw_rms_db >= (post_floor_db + 24.0);
+    if is_loud_close {
+        *consec_frames = consec_frames.saturating_add(1);
+    } else {
+        *consec_frames = 0;
+    }
+    let scream_active = *consec_frames >= 3;
+    let ai_crushing = scream_active
+        && clean_rms_db.is_finite()
+        && (raw_rms_db - clean_rms_db) > 10.0;
+    let target = if ai_crushing { 0.85 } else { 0.0 };
+    // Smooth per-frame crossfade (~25ms attack, ~80ms release) for zero clicks
+    let coeff = if target > *blend { 0.35 } else { 0.12 };
+    *blend = (*blend + coeff * (target - *blend)).clamp(0.0, 0.85);
+    scream_active
 }
 
 /// Evaluates per-frame close-mic voice onset and continuation with zero-latency AI lookahead.
@@ -4686,6 +4771,47 @@ mod dsp_probe {
         assert!(!detect_sleep_wake_jump(520, 500));
         assert!(!detect_sleep_wake_jump(4500, 500));
         assert!(detect_sleep_wake_jump(9200, 500));
+    }
+
+    #[test]
+    fn scream_guard_protects_horror_screams_and_ignores_short_clicks() {
+        // 1-2 frames (10-20 ms) of -12 dBFS keyboard click / desk knock: never activates.
+        let mut consec = 0u32;
+        let mut blend = 0.0f32;
+        let active1 = update_scream_guard(-12.0, -50.0, -60.0, &mut consec, &mut blend);
+        let active2 = update_scream_guard(-12.0, -50.0, -60.0, &mut consec, &mut blend);
+        assert!(!active1);
+        assert!(!active2);
+        assert_eq!(blend, 0.0);
+
+        // 3+ consecutive frames (30 ms+) of -14 dBFS scream, AI crushing clean to -42 dBFS:
+        // activates and ramps blend past 0.5.
+        let mut consec = 0u32;
+        let mut blend = 0.0f32;
+        let a1 = update_scream_guard(-14.0, -42.0, -60.0, &mut consec, &mut blend);
+        let a2 = update_scream_guard(-14.0, -42.0, -60.0, &mut consec, &mut blend);
+        let a3 = update_scream_guard(-14.0, -42.0, -60.0, &mut consec, &mut blend);
+        let a4 = update_scream_guard(-14.0, -42.0, -60.0, &mut consec, &mut blend);
+        let a5 = update_scream_guard(-14.0, -42.0, -60.0, &mut consec, &mut blend);
+        assert!(!a1);
+        assert!(!a2);
+        assert!(a3);
+        assert!(a4);
+        assert!(a5);
+        assert!(blend > 0.5);
+
+        // Once shouting stops (-55 dBFS), guard deactivates and blend decays smoothly to 0.
+        let s1 = update_scream_guard(-55.0, -42.0, -60.0, &mut consec, &mut blend);
+        let blend_after_first = blend;
+        let s2 = update_scream_guard(-55.0, -42.0, -60.0, &mut consec, &mut blend);
+        assert!(!s1);
+        assert!(!s2);
+        assert!(blend < blend_after_first);
+        assert!(blend > 0.0);
+        for _ in 0..100 {
+            update_scream_guard(-55.0, -42.0, -60.0, &mut consec, &mut blend);
+        }
+        assert!(blend < 0.001);
     }
 
     #[test]
