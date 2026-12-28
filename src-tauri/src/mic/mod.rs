@@ -150,7 +150,10 @@ mod pulse_simple {
                 channels,
             };
             let attr = PaBufferAttr {
-                maxlength: u32::MAX,
+                // 038: hard cap at 2x the quantum fragsize (~42.6 ms @ 48 kHz mono)
+                // instead of u32::MAX, so PipeWire can never buffer the DSP model-load
+                // window (~0.7-0.8 s) of stale mic audio before the first read.
+                maxlength: super::linux_record_max_bytes(frag_frames, channels),
                 tlength: u32::MAX,
                 prebuf: u32::MAX,
                 minreq: u32::MAX,
@@ -297,6 +300,17 @@ mod pulse_simple {
 fn linux_record_frag_bytes(frag_frames: u32, channels: u8) -> u32 {
     let safe_frames = frag_frames.max(1024);
     safe_frames.saturating_mul(channels.max(1) as u32).saturating_mul(4)
+}
+
+// 038: hard cap on the capture buffer. With the old `maxlength: u32::MAX`,
+// PipeWire buffered the ENTIRE DSP model-load window (~0.7-0.8 s of stale USB
+// mic audio) inside pa_in before the loop's first read, leaving voice output
+// permanently ~0.8 s behind real time. 2x the quantum-sized fragsize (~42.6 ms
+// at 48 kHz mono F32) means the server can physically never hold more than one
+// quantum of stale audio, even if the consumer stalls.
+#[cfg(any(target_os = "linux", test))]
+fn linux_record_max_bytes(frag_frames: u32, channels: u8) -> u32 {
+    linux_record_frag_bytes(frag_frames, channels).saturating_mul(2)
 }
 
 // Clock-drift compensation for the Linux libpulse-simple loop (035): the USB mic
@@ -3432,6 +3446,22 @@ impl MicEngine {
                     return;
                 }
 
+                // 038: load the DSP (DeepFilterNet3 + Hush + RNNoise model load takes
+                // ~0.7-0.8 s) BEFORE opening pa_in/pa_out, so the capture stream never
+                // sits open buffering stale USB mic audio during model load. The invalid
+                // output-device check above still fails fast before any model loading.
+                let mut dsp = MicDspProcessor::new();
+                let mut cached_ver = settings_version.load(Ordering::Relaxed);
+                let mut cfg_snapshot = settings
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let silent_in = [0.0_f32; FRAME_SIZE];
+                let mut silent_out = [0.0_f32; FRAME_SIZE];
+                for _ in 0..3 {
+                    dsp.process_frame(&silent_in, &mut silent_out, &cfg_snapshot, cached_ver);
+                }
+
                 let mut pa_in = match pulse_simple::PulseSimpleStream::open_record(
                     in_node.as_deref(),
                     48_000,
@@ -3462,17 +3492,9 @@ impl MicEngine {
                     None
                 };
 
-                let mut dsp = MicDspProcessor::new();
-                let mut cached_ver = settings_version.load(Ordering::Relaxed);
-                let mut cfg_snapshot = settings
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                let silent_in = [0.0_f32; FRAME_SIZE];
-                let mut silent_out = [0.0_f32; FRAME_SIZE];
-                for _ in 0..3 {
-                    dsp.process_frame(&silent_in, &mut silent_out, &cfg_snapshot, cached_ver);
-                }
+                // 038: drop anything PipeWire buffered during the open handshake so the
+                // first read_f32 is guaranteed fresh real-time audio (0 ms stale).
+                let _ = pa_in.flush();
 
                 let _ = (
                     &low_lat_flag,
@@ -5702,7 +5724,7 @@ fn sanitize_mic_dsp_settings(s: &mut MicDspSettings) {
 
 #[cfg(test)]
 mod linux_record_frag_bytes_tests {
-    use super::linux_record_frag_bytes;
+    use super::{linux_record_frag_bytes, linux_record_max_bytes};
 
     #[test]
     fn linux_record_frag_bytes_enforces_pipewire_quantum_floor() {
@@ -5715,6 +5737,20 @@ mod linux_record_frag_bytes_tests {
         assert_eq!(linux_record_frag_bytes(2048, 1), 8192);
         // Zero channels safely clamped to 1 (never a 0-byte fragsize).
         assert_eq!(linux_record_frag_bytes(480, 0), 4096);
+    }
+
+    #[test]
+    fn linux_record_max_bytes_caps_record_buffer_at_2x_frag() {
+        // 038: 480-frame (10 ms) request -> frag floor 4096 B -> cap 8192 B
+        // (2048 frames = 42.6 ms @ 48 kHz mono F32), replacing u32::MAX so
+        // PipeWire can never hold the ~0.8 s DSP model-load window of stale audio.
+        assert_eq!(linux_record_max_bytes(480, 1), 8192);
+        // Zero frames floor to the quantum, cap doubles it.
+        assert_eq!(linux_record_max_bytes(0, 1), 8192);
+        // Stereo: 2x the 8192 B frag floor.
+        assert_eq!(linux_record_max_bytes(1024, 2), 16384);
+        // Zero channels clamped to 1 (never a 0-byte cap).
+        assert_eq!(linux_record_max_bytes(480, 0), 8192);
     }
 }
 
