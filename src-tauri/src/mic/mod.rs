@@ -103,6 +103,8 @@ mod pulse_simple {
             error: *mut c_int,
         ) -> c_int;
         fn pa_simple_free(s: *mut PaSimple);
+        fn pa_simple_get_latency(s: *mut PaSimple, error: *mut c_int) -> u64;
+        fn pa_simple_flush(s: *mut PaSimple, error: *mut c_int) -> c_int;
     }
 
     pub struct PulseSimpleStream {
@@ -193,9 +195,10 @@ mod pulse_simple {
             };
             // PipeWire's default quantum is 1024 samples (~21.3 ms @ 48 kHz); requesting a
             // smaller target buffer stalls/prebuf-retriggers mid-speech (audible 47 Hz buzz).
-            // Enforce a 2048-frame (~42.6 ms) floor, never prebuffer-stall, and ask for
-            // refills in 10 ms chunks (FRAME_SIZE samples) so writes stay responsive.
-            let safe_frames = target_frames.max(2048);
+            // Enforce a 2400-frame (~50 ms) floor (035) for extra headroom against CPU/USB
+            // jitter and hardware-vs-software clock drift, never prebuffer-stall, and ask
+            // for refills in 10 ms chunks (FRAME_SIZE samples) so writes stay responsive.
+            let safe_frames = target_frames.max(2400);
             let tlen_bytes = safe_frames.saturating_mul(channels as u32).saturating_mul(4);
             let attr = PaBufferAttr {
                 maxlength: u32::MAX,
@@ -243,6 +246,26 @@ mod pulse_simple {
             }
         }
 
+        pub fn get_latency_ms(&self) -> Option<f32> {
+            let mut err: c_int = 0;
+            let us = unsafe { pa_simple_get_latency(self.raw, &mut err) };
+            if us == u64::MAX {
+                None
+            } else {
+                Some((us as f64 / 1000.0) as f32)
+            }
+        }
+
+        pub fn flush(&mut self) -> Result<(), String> {
+            let mut err: c_int = 0;
+            let rc = unsafe { pa_simple_flush(self.raw, &mut err) };
+            if rc < 0 {
+                Err(format!("PipeWire/PulseAudio flush error (code {err})"))
+            } else {
+                Ok(())
+            }
+        }
+
         pub fn write_f32(&mut self, buf: &[f32]) -> Result<(), String> {
             let mut err: c_int = 0;
             let rc = unsafe {
@@ -266,6 +289,83 @@ mod pulse_simple {
 fn linux_record_frag_bytes(frag_frames: u32, channels: u8) -> u32 {
     let safe_frames = frag_frames.max(1024);
     safe_frames.saturating_mul(channels.max(1) as u32).saturating_mul(4)
+}
+
+// Clock-drift compensation for the Linux libpulse-simple loop (035): the USB mic
+// runs on its own hardware crystal clock while streamer_kit_mic_sink runs on
+// PipeWire's software clock, so the playback buffer slowly drifts empty (static)
+// or overflows until manual Resync. During active speech ZERO blanking is allowed
+// (audible dropout); correction uses 1-sample micro stretch/shrink (+/-0.02 ms).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinuxDriftAction {
+    Normal,
+    PadSilenceFrame,
+    DropSilenceFrame,
+    MicroStretch,
+    MicroShrink,
+    EmergencyFlush,
+}
+
+fn decide_linux_drift_action(
+    out_lat_ms: f32,
+    in_lat_ms: f32,
+    is_silent_frame: bool,
+) -> LinuxDriftAction {
+    if !out_lat_ms.is_finite() || !in_lat_ms.is_finite() || out_lat_ms < 0.0 || in_lat_ms < 0.0 {
+        return LinuxDriftAction::Normal;
+    }
+    if out_lat_ms > 250.0 || in_lat_ms > 220.0 {
+        // Massive OS sleep/freeze only — never during normal speech.
+        return LinuxDriftAction::EmergencyFlush;
+    }
+    if is_silent_frame {
+        if out_lat_ms < 24.0 {
+            LinuxDriftAction::PadSilenceFrame
+        } else if out_lat_ms > 76.0 {
+            LinuxDriftAction::DropSilenceFrame
+        } else {
+            LinuxDriftAction::Normal
+        }
+    } else {
+        if out_lat_ms < 22.0 {
+            LinuxDriftAction::MicroStretch
+        } else if out_lat_ms > 80.0 {
+            LinuxDriftAction::MicroShrink
+        } else {
+            LinuxDriftAction::Normal
+        }
+    }
+}
+
+// Pure linear-interpolation resampler: mono -> stereo frame of `target_frames`.
+// Clears `stereo_out`; empty input or zero target frames return immediately
+// (zero panic). Non-finite samples clamp to 0.0 so NaN/Inf never reaches the sink.
+fn resample_mono_to_stereo_frame(mono: &[f32], target_frames: usize, stereo_out: &mut Vec<f32>) {
+    stereo_out.clear();
+    if mono.is_empty() || target_frames == 0 {
+        return;
+    }
+    if target_frames == 1 {
+        let v = if mono[0].is_finite() { mono[0] } else { 0.0 };
+        stereo_out.push(v);
+        stereo_out.push(v);
+        return;
+    }
+    let last = mono.len() - 1;
+    let span = (target_frames - 1) as f64;
+    for i in 0..target_frames {
+        let pos = (i as f64) * (last as f64) / span;
+        let idx = (pos as usize).min(last);
+        let frac = pos - idx as f64;
+        let s0 = mono[idx];
+        let s1 = mono[idx.min(last)];
+        let mut val = s0 + (s1 - s0) * frac as f32;
+        if !val.is_finite() {
+            val = 0.0;
+        }
+        stereo_out.push(val);
+        stereo_out.push(val);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -3334,7 +3434,7 @@ impl MicEngine {
                         Some(sink.as_str()),
                         48_000,
                         2,
-                        2048,
+                        2400,
                     ) {
                         Ok(s) => Some(s),
                         Err(e) => {
@@ -3385,6 +3485,16 @@ impl MicEngine {
                 let mut stereo_out = [0.0_f32; FRAME_SIZE * 2];
                 let mut dsp_ms_ema: f32 = 1.0;
 
+                // Clock-drift compensation state (035): hardware mic clock vs
+                // PipeWire software sink clock drift empty (static) or overflows the
+                // playback buffer. Polled every 20 frames (~200 ms) to keep the hot
+                // loop free of FFI latency queries.
+                let silent_stereo = [0.0_f32; FRAME_SIZE * 2];
+                let mut drift_stereo: Vec<f32> = Vec::with_capacity((FRAME_SIZE + 2) * 2);
+                let mut cached_out_lat_ms: f32 = 50.0;
+                let mut cached_in_lat_ms: f32 = 21.3;
+                let mut drift_poll_counter: u32 = 0;
+
                 loop {
                     if rx.try_recv().is_ok() {
                         break;
@@ -3433,7 +3543,80 @@ impl MicEngine {
                     }
 
                     if let Some(ref mut out_s) = pa_out {
-                        if let Err(err) = out_s.write_f32(&stereo_out) {
+                        drift_poll_counter += 1;
+                        if drift_poll_counter >= 20 {
+                            drift_poll_counter = 0;
+                            if let Some(l) = out_s.get_latency_ms() {
+                                cached_out_lat_ms = l;
+                            }
+                            if let Some(l) = pa_in.get_latency_ms() {
+                                cached_in_lat_ms = l;
+                            }
+                        }
+                        let is_silent_frame = out_peak < SILENCE_PEAK_THRESHOLD;
+                        let mut write_failed: Option<String> = None;
+                        match decide_linux_drift_action(
+                            cached_out_lat_ms,
+                            cached_in_lat_ms,
+                            is_silent_frame,
+                        ) {
+                            LinuxDriftAction::Normal => {
+                                if let Err(err) = out_s.write_f32(&stereo_out) {
+                                    write_failed = Some(err);
+                                }
+                            }
+                            LinuxDriftAction::PadSilenceFrame => {
+                                if let Err(err) = out_s.write_f32(&stereo_out) {
+                                    write_failed = Some(err);
+                                } else if let Err(err) = out_s.write_f32(&silent_stereo) {
+                                    write_failed = Some(err);
+                                }
+                                backlog_trim_arc.fetch_add(1, Ordering::Relaxed);
+                                cached_out_lat_ms += 10.0;
+                            }
+                            LinuxDriftAction::DropSilenceFrame => {
+                                // Skip writing this silent frame (zero audible artifact).
+                                backlog_trim_arc.fetch_add(1, Ordering::Relaxed);
+                                cached_out_lat_ms = (cached_out_lat_ms - 10.0).max(0.0);
+                            }
+                            LinuxDriftAction::MicroStretch => {
+                                resample_mono_to_stereo_frame(
+                                    &frame_out,
+                                    FRAME_SIZE + 1,
+                                    &mut drift_stereo,
+                                );
+                                if let Err(err) = out_s.write_f32(&drift_stereo) {
+                                    write_failed = Some(err);
+                                }
+                                backlog_trim_arc.fetch_add(1, Ordering::Relaxed);
+                                cached_out_lat_ms += 0.02;
+                            }
+                            LinuxDriftAction::MicroShrink => {
+                                resample_mono_to_stereo_frame(
+                                    &frame_out,
+                                    FRAME_SIZE - 1,
+                                    &mut drift_stereo,
+                                );
+                                if let Err(err) = out_s.write_f32(&drift_stereo) {
+                                    write_failed = Some(err);
+                                }
+                                backlog_trim_arc.fetch_add(1, Ordering::Relaxed);
+                                cached_out_lat_ms = (cached_out_lat_ms - 0.02).max(0.0);
+                            }
+                            LinuxDriftAction::EmergencyFlush => {
+                                let _ = out_s.flush();
+                                let _ = pa_in.flush();
+                                if let Err(err) = out_s.write_f32(&silent_stereo) {
+                                    write_failed = Some(err);
+                                } else if let Err(err) = out_s.write_f32(&silent_stereo) {
+                                    write_failed = Some(err);
+                                }
+                                backlog_trim_arc.fetch_add(1, Ordering::Relaxed);
+                                cached_out_lat_ms = 50.0;
+                                cached_in_lat_ms = 21.3;
+                            }
+                        }
+                        if let Some(err) = write_failed {
                             if let Ok(mut m) = last_stream_err.lock() {
                                 *m = Some(err);
                             }
@@ -5516,6 +5699,86 @@ mod linux_record_frag_bytes_tests {
         assert_eq!(linux_record_frag_bytes(2048, 1), 8192);
         // Zero channels safely clamped to 1 (never a 0-byte fragsize).
         assert_eq!(linux_record_frag_bytes(480, 0), 4096);
+    }
+}
+
+#[cfg(test)]
+mod linux_drift_controller_tests {
+    use super::{
+        decide_linux_drift_action, resample_mono_to_stereo_frame, LinuxDriftAction,
+    };
+    use nnnoiseless::FRAME_SIZE;
+
+    #[test]
+    fn linux_drift_controller_prevents_underrun_without_blanking_speech() {
+        use LinuxDriftAction::*;
+        // Healthy range — no action on either silence or speech.
+        assert_eq!(decide_linux_drift_action(50.0, 21.3, true), Normal);
+        assert_eq!(decide_linux_drift_action(50.0, 21.3, false), Normal);
+        // Silent + underrun risk: pad; silent + overflow: drop (zero artifact on silence).
+        assert_eq!(decide_linux_drift_action(18.0, 21.3, true), PadSilenceFrame);
+        assert_eq!(decide_linux_drift_action(85.0, 21.3, true), DropSilenceFrame);
+        // Speaking low/high: micro stretch/shrink — NEVER blanking or flushing during speech!
+        assert_eq!(decide_linux_drift_action(18.0, 21.3, false), MicroStretch);
+        assert_eq!(decide_linux_drift_action(90.0, 21.3, false), MicroShrink);
+        // Freeze/OS-sleep overflow on either clock: emergency flush.
+        assert_eq!(decide_linux_drift_action(260.0, 21.3, false), EmergencyFlush);
+        assert_eq!(decide_linux_drift_action(50.0, 240.0, true), EmergencyFlush);
+        // Boundary garbage: NaN / Inf / negative latencies are inert.
+        assert_eq!(decide_linux_drift_action(f32::NAN, 21.3, false), Normal);
+        assert_eq!(decide_linux_drift_action(50.0, f32::INFINITY, true), Normal);
+        assert_eq!(decide_linux_drift_action(-1.0, 21.3, true), Normal);
+        assert_eq!(decide_linux_drift_action(50.0, -5.0, false), Normal);
+    }
+
+    #[test]
+    fn resample_stereo_frame_preserves_endpoints_and_clamps_non_finite() {
+        // +1 sample micro-stretch: exact 481 * 2 stereo samples, endpoints preserved.
+        let mono: Vec<f32> = (0..FRAME_SIZE).map(|i| i as f32 / FRAME_SIZE as f32).collect();
+        let mut stretched = Vec::new();
+        resample_mono_to_stereo_frame(&mono, FRAME_SIZE + 1, &mut stretched);
+        assert_eq!(stretched.len(), (FRAME_SIZE + 1) * 2);
+        assert_eq!(stretched[0], mono[0]);
+        assert_eq!(stretched[1], mono[0]);
+        let last = stretched.len() - 1;
+        assert_eq!(stretched[last], mono[FRAME_SIZE - 1]);
+        assert_eq!(stretched[last - 1], mono[FRAME_SIZE - 1]);
+
+        // -1 sample micro-shrink: exact 479 * 2 stereo samples, endpoints preserved.
+        let mut shrunk = Vec::new();
+        resample_mono_to_stereo_frame(&mono, FRAME_SIZE - 1, &mut shrunk);
+        assert_eq!(shrunk.len(), (FRAME_SIZE - 1) * 2);
+        assert_eq!(shrunk[0], mono[0]);
+        let last_s = shrunk.len() - 1;
+        assert_eq!(shrunk[last_s], mono[FRAME_SIZE - 1]);
+
+        // Stereo pairing: every sample appears twice (L == R).
+        for pair in shrunk.chunks(2) {
+            assert_eq!(pair[0], pair[1]);
+        }
+
+        // Empty input / zero target frames: no panic, cleared output.
+        resample_mono_to_stereo_frame(&[], FRAME_SIZE, &mut stretched);
+        assert!(stretched.is_empty());
+        resample_mono_to_stereo_frame(&mono, 0, &mut shrunk);
+        assert!(shrunk.is_empty());
+
+        // Single-frame target: duplicated endpoint, no panic.
+        let mut one = Vec::new();
+        resample_mono_to_stereo_frame(&mono, 1, &mut one);
+        assert_eq!(one.len(), 2);
+        assert_eq!(one[0], mono[0]);
+        assert_eq!(one[1], mono[0]);
+
+        // NaN clamping: non-finite samples never reach the sink.
+        let mut dirty = mono.clone();
+        dirty[0] = f32::NAN;
+        dirty[FRAME_SIZE - 1] = f32::INFINITY;
+        let mut clamped = Vec::new();
+        resample_mono_to_stereo_frame(&dirty, FRAME_SIZE + 1, &mut clamped);
+        assert_eq!(clamped.len(), (FRAME_SIZE + 1) * 2);
+        assert!(clamped.iter().all(|v| v.is_finite()));
+        assert_eq!(clamped[0], 0.0);
     }
 }
 
