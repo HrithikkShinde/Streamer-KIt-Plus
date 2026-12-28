@@ -31,12 +31,15 @@ pub fn is_mic_virtual_cable_name(name: &str) -> bool {
         || low.contains("hifi")
         || low.contains("stream audio")
         || low.contains("stream mix")
+        || low.contains("streammix")
+        || low.contains("streamerkit-streammix")
         || low.contains("(streamer kit)")
     {
         return false;
     }
     low.contains("streamer kit mic")
         || low.contains("streamer_kit_mic")
+        || low.contains("streamerkit-mic")
         || low.contains("vb-audio virtual cable")
         || low.contains("cable input")
         || low.contains("cable output")
@@ -48,6 +51,7 @@ pub fn is_virtual_cable_device_name(name: &str) -> bool {
         || low.contains("hifi")
         || low.contains("streamer kit")
         || low.contains("streamer_kit")
+        || low.contains("streamerkit-")
         || low.contains("stream audio")
         || low.contains("stream mix")
         || low.contains("stream_mix")
@@ -1093,6 +1097,70 @@ pub fn open_windows_sound_panel() {
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn open_windows_sound_panel() {}
 
+/// Pure stale-module detector for Linux virtual audio upgrades.
+///
+/// Older versions passed space-containing descriptions to `pactl load-module`
+/// (`device.description="Streamer Kit Mic"`); `pactl` truncated them at the
+/// first space, leaving BOTH null-sinks with the literal description `Streamer`
+/// (duplicate "Out: Streamer" entries). This scans the current sink/source
+/// descriptions and, for every node whose description is NOT the current
+/// space-free name, collects the numeric module IDs from `pactl list short
+/// modules` whose args reference that node (`sink_name=<node>` /
+/// `source_name=<node>`). IDs are deduplicated in scan order; zero `unwrap()`.
+pub fn find_stale_streamer_module_ids(
+    modules_short_stdout: &str,
+    sinks_stdout: &str,
+    sources_stdout: &str,
+) -> Vec<String> {
+    let sinks = parse_pactl_named_devices(sinks_stdout);
+    let sources = parse_pactl_named_devices(sources_stdout);
+
+    // (node name, expected current description, lookup table is sources?)
+    let candidates: [(&str, &str, bool); 3] = [
+        ("streamer_kit_mic_sink", "StreamerKit-Mic", false),
+        ("streamer_kit_mic", "StreamerKit-Mic", true),
+        ("streamer_kit_stream_mix", "StreamerKit-StreamMix", false),
+    ];
+
+    let mut stale_nodes: Vec<String> = Vec::new();
+    for (node, expected, from_sources) in candidates {
+        let table = if from_sources { &sources } else { &sinks };
+        if let Some((_, desc)) = table.iter().find(|(n, _)| n == node) {
+            if !desc.eq_ignore_ascii_case(expected) {
+                stale_nodes.push(node.to_string());
+            }
+        }
+    }
+    if stale_nodes.is_empty() {
+        return Vec::new();
+    }
+
+    let mut ids: Vec<String> = Vec::new();
+    for line in modules_short_stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut cols = trimmed.split('\t');
+        let id = cols.next().unwrap_or("").trim();
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        // Exact token match avoids `sink_name=streamer_kit_mic` prefix-matching
+        // `sink_name=streamer_kit_mic_sink` args.
+        let matched = cols.flat_map(|col| col.split_whitespace()).any(|arg| {
+            stale_nodes.iter().any(|node| {
+                arg.eq_ignore_ascii_case(&format!("sink_name={node}"))
+                    || arg.eq_ignore_ascii_case(&format!("source_name={node}"))
+            })
+        });
+        if matched && !ids.iter().any(|existing| existing == id) {
+            ids.push(id.to_string());
+        }
+    }
+    ids
+}
+
 /// Linux PipeWire/PulseAudio virtual audio device provisioning via `pactl`.
 ///
 /// Creates (idempotently):
@@ -1130,7 +1198,36 @@ pub fn run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, Strin
     if !probe.status.success() {
         return Err(PACTL_MISSING.into());
     }
-    let existing_sinks = parse_pactl_short_names(&String::from_utf8_lossy(&probe.stdout));
+    let mut existing_sinks = parse_pactl_short_names(&String::from_utf8_lossy(&probe.stdout));
+
+    // Auto-heal stale modules from older versions: space-containing descriptions
+    // were truncated to the literal "Streamer" by `pactl`, producing duplicate
+    // "Out: Streamer" entries. Unload any module whose node carries an outdated
+    // description so the clean `StreamerKit-*` modules are created immediately.
+    let modules_probe = pactl(&["list", "short", "modules"])?;
+    if modules_probe.status.success() {
+        let sinks_full = pactl(&["list", "sinks"])?;
+        let sources_full = pactl(&["list", "sources"])?;
+        let stale_ids = if sinks_full.status.success() && sources_full.status.success() {
+            find_stale_streamer_module_ids(
+                &String::from_utf8_lossy(&modules_probe.stdout),
+                &String::from_utf8_lossy(&sinks_full.stdout),
+                &String::from_utf8_lossy(&sources_full.stdout),
+            )
+        } else {
+            Vec::new()
+        };
+        for id in &stale_ids {
+            // Best-effort: an unload error never blocks provisioning.
+            let _ = pactl(&["unload-module", id]);
+        }
+        if !stale_ids.is_empty() {
+            let sinks_out = pactl(&["list", "short", "sinks"])?;
+            if sinks_out.status.success() {
+                existing_sinks = parse_pactl_short_names(&String::from_utf8_lossy(&sinks_out.stdout));
+            }
+        }
+    }
 
     let mut created: Vec<&str> = Vec::new();
 
@@ -1141,15 +1238,15 @@ pub fn run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, Strin
             "sink_name=streamer_kit_mic_sink",
             "rate=48000",
             "channels=2",
-            r#"sink_properties=device.description="Streamer Kit Mic""#,
+            "sink_properties=device.description=StreamerKit-Mic",
         ])?;
         if !out.status.success() {
             return Err(PACTL_MISSING.into());
         }
-        created.push("Streamer Kit Mic (virtual mic)");
+        created.push("StreamerKit-Mic (virtual mic)");
     }
 
-    let existing_sources = {
+    let mut existing_sources = {
         let out = pactl(&["list", "short", "sources"])?;
         if !out.status.success() {
             return Err(PACTL_MISSING.into());
@@ -1165,7 +1262,7 @@ pub fn run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, Strin
             "source_name=streamer_kit_mic",
             "rate=48000",
             "channels=2",
-            r#"source_properties=device.description="Streamer Kit Mic""#,
+            "source_properties=device.description=StreamerKit-Mic",
         ])?;
         if !out.status.success() {
             return Err(PACTL_MISSING.into());
@@ -1179,21 +1276,21 @@ pub fn run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, Strin
             "sink_name=streamer_kit_stream_mix",
             "rate=48000",
             "channels=2",
-            r#"sink_properties=device.description="Streamer Kit Stream Mix""#,
+            "sink_properties=device.description=StreamerKit-StreamMix",
         ])?;
         if !out.status.success() {
             return Err(PACTL_MISSING.into());
         }
-        created.push("Streamer Kit Stream Mix (stream bus)");
+        created.push("StreamerKit-StreamMix (stream bus)");
     }
 
     if created.is_empty() {
         Ok(format!(
-            "'{label}' is already set up — Streamer Kit Mic (virtual mic) and Stream Mix are ready at 48 kHz. Select 'Streamer Kit Mic' under Audio Input Device in Meld Studio."
+            "'{label}' is already set up — StreamerKit-Mic (virtual mic) and StreamerKit-StreamMix are ready at 48 kHz. Select 'StreamerKit-Mic' under Audio Input Device in Meld Studio."
         ))
     } else {
         Ok(format!(
-            "Created {} for '{}' at 48 kHz — select 'Streamer Kit Mic' under Audio Input Device in Meld Studio.",
+            "Created {} for '{}' at 48 kHz — select 'StreamerKit-Mic' under Audio Input Device in Meld Studio.",
             created.join(" + "),
             label
         ))
@@ -1474,6 +1571,104 @@ Sink #70
         assert!(is_mic_virtual_cable_name("streamer kit mic"));
         assert!(!is_mic_virtual_cable_name("Streamer Kit Stream Mix"));
         assert!(!is_mic_virtual_cable_name("streamer_kit_stream_mix"));
+    }
+
+    #[test]
+    fn mic_detector_matches_space_free_streamerkit_names_and_rejects_streammix() {
+        // Task 029: pactl truncates space-containing descriptions, so the live
+        // descriptions are space-free `StreamerKit-Mic` / `StreamerKit-StreamMix`.
+        assert!(is_mic_virtual_cable_name("StreamerKit-Mic"));
+        assert!(is_mic_virtual_cable_name("Monitor of StreamerKit-Mic"));
+        assert!(is_mic_virtual_cable_name("streamerkit-mic"));
+        assert!(!is_mic_virtual_cable_name("StreamerKit-StreamMix"));
+        assert!(!is_mic_virtual_cable_name("streamerkit-streammix"));
+        assert!(!is_mic_virtual_cable_name("StreamMix"));
+        // Legacy spaced/underscored names still resolve.
+        assert!(is_mic_virtual_cable_name("Streamer Kit Mic"));
+        assert!(!is_mic_virtual_cable_name("Streamer Kit Stream Mix"));
+    }
+
+    #[test]
+    fn find_stale_streamer_module_ids_detects_truncated_streamer_descriptions() {
+        // Older versions passed `device.description="Streamer Kit Mic"` to pactl,
+        // which truncated at the first space: every node shows description "Streamer".
+        let sinks_truncated = r#"
+Sink #44
+	State: RUNNING
+	Name: streamer_kit_mic_sink
+	Description: Streamer
+Sink #46
+	State: RUNNING
+	Name: streamer_kit_stream_mix
+	Description: Streamer
+"#;
+        let sources_truncated = r#"
+Source #45
+	State: IDLE
+	Name: streamer_kit_mic
+	Description: Streamer
+"#;
+        let modules_truncated = "18\tmodule-null-sink\t sink_name=streamer_kit_mic_sink rate=48000 channels=2 sink_properties=device.description=Streamer\n\
+19\tmodule-remap-source\t master=streamer_kit_mic_sink.monitor source_name=streamer_kit_mic rate=48000 channels=2 source_properties=device.description=Streamer\n\
+20\tmodule-null-sink\t sink_name=streamer_kit_stream_mix rate=48000 channels=2 sink_properties=device.description=Streamer\n";
+        assert_eq!(
+            find_stale_streamer_module_ids(modules_truncated, sinks_truncated, sources_truncated),
+            vec!["18".to_string(), "19".to_string(), "20".to_string()]
+        );
+
+        // Legacy underscored descriptions are stale too.
+        let sinks_legacy = r#"
+Sink #44
+	Name: streamer_kit_mic_sink
+	Description: Streamer_Kit_Mic_Sink
+"#;
+        let sources_legacy = r#"
+Source #45
+	Name: streamer_kit_mic
+	Description: Streamer_Kit_Mic_Sink
+"#;
+        let modules_legacy = "18\tmodule-null-sink\t sink_name=streamer_kit_mic_sink sink_properties=device.description=Streamer_Kit_Mic_Sink\n\
+19\tmodule-remap-source\t source_name=streamer_kit_mic source_properties=device.description=Streamer_Kit_Mic_Sink\n";
+        assert_eq!(
+            find_stale_streamer_module_ids(modules_legacy, sinks_legacy, sources_legacy),
+            vec!["18".to_string(), "19".to_string()]
+        );
+
+        // Up-to-date space-free descriptions produce nothing.
+        let sinks_current = r#"
+Sink #44
+	Name: streamer_kit_mic_sink
+	Description: StreamerKit-Mic
+Sink #46
+	Name: streamer_kit_stream_mix
+	Description: StreamerKit-StreamMix
+"#;
+        let sources_current = r#"
+Source #45
+	Name: streamer_kit_mic
+	Description: StreamerKit-Mic
+"#;
+        let modules_current = "18\tmodule-null-sink\t sink_name=streamer_kit_mic_sink sink_properties=device.description=StreamerKit-Mic\n\
+19\tmodule-remap-source\t source_name=streamer_kit_mic source_properties=device.description=StreamerKit-Mic\n\
+20\tmodule-null-sink\t sink_name=streamer_kit_stream_mix sink_properties=device.description=StreamerKit-StreamMix\n";
+        assert!(find_stale_streamer_module_ids(modules_current, sinks_current, sources_current).is_empty());
+
+        // Boundary inputs: missing nodes, empty stdout, non-numeric IDs, and a
+        // module line for an unrelated device never panic and yield nothing extra.
+        assert!(find_stale_streamer_module_ids("", "", "").is_empty());
+        assert!(find_stale_streamer_module_ids("\n\n", sinks_truncated, sources_truncated).is_empty());
+        assert!(find_stale_streamer_module_ids(
+            "abc\tmodule-null-sink\t sink_name=streamer_kit_mic_sink\n",
+            sinks_truncated,
+            sources_truncated
+        )
+        .is_empty());
+        let modules_unrelated =
+            "7\tmodule-always-sink\t sink_name=other_app_sink\n21\tmodule-null-sink\t sink_name=streamer_kit_mic_sink\n";
+        assert_eq!(
+            find_stale_streamer_module_ids(modules_unrelated, sinks_truncated, sources_truncated),
+            vec!["21".to_string()]
+        );
     }
 
     #[test]

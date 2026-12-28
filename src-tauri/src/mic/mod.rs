@@ -130,6 +130,11 @@ mod pulse_simple {
             channels: u8,
             frag_frames: u32,
         ) -> Result<Self, String> {
+            // PipeWire manages the capture ring at its native 1024-sample (21.3 ms)
+            // quantum; a smaller fragsize (e.g. 480 frames / 10 ms) micro-underruns
+            // continuously and produces static. fragsize: u32::MAX lets the server
+            // own the buffering entirely.
+            let _ = frag_frames;
             let app = CString::new("Streamer Kit").map_err(|e| e.to_string())?;
             let stream = CString::new("AI Mic Input").map_err(|e| e.to_string())?;
             let dev_c = match device.map(str::trim).filter(|s| !s.is_empty()) {
@@ -141,13 +146,12 @@ mod pulse_simple {
                 rate,
                 channels,
             };
-            let frag_bytes = frag_frames.saturating_mul(channels as u32).saturating_mul(4);
             let attr = PaBufferAttr {
                 maxlength: u32::MAX,
                 tlength: u32::MAX,
                 prebuf: u32::MAX,
                 minreq: u32::MAX,
-                fragsize: frag_bytes,
+                fragsize: u32::MAX,
             };
             let mut err: c_int = 0;
             let raw = unsafe {
@@ -1605,9 +1609,10 @@ fn update_scream_guard(
 }
 
 /// Rejects unvoiced mouth crunches/chewing (high-frequency >1.35 kHz energy dominating
-/// low-mid vocal energy without high AI voice confidence) and soft near-threshold breaths
+/// low-mid vocal energy without high AI voice confidence), soft near-threshold breaths,
+/// and distant far-field room noise (nose breathing / kitchen sounds from another room)
 /// ONLY when opening the Voice Gate from silence (`!hysteresis_open`).
-/// Never suppresses an already-open gate or high-confidence speech.
+/// Never suppresses an already-open gate or high-confidence close-mic speech.
 fn is_chew_or_breath_onset(
     hysteresis_open: bool,
     low_rms: f32,
@@ -1624,12 +1629,21 @@ fn is_chew_or_breath_onset(
     //    and neither AI classifier has strong speech confidence.
     let is_unvoiced_crunch =
         hi_rms > low_rms * 1.45 && onset_vad < 0.78 && onset_prim < 0.72;
-    // 2. Soft nose/mouth breathing: hovers near threshold with weak AI speech confidence.
-    //    +1.0 dB margin keeps near-threshold aspirated word starts ("h", "s") opening cleanly
-    //    while true sub-threshold breaths remain blocked.
-    let is_soft_breath =
-        frame_rms_db < (adaptive_start_db + 1.0) && onset_vad < 0.70 && onset_prim < 0.62;
-    is_unvoiced_crunch || is_soft_breath
+    // 2. Soft nose/mouth breathing: near threshold with weak AI speech confidence. The
+    //    +4.5 dB first clause catches quiet breaths; the second clause catches airy
+    //    close-mic exhales (hi_rms ≈ low_rms) that sit up to +8 dB above threshold.
+    let is_soft_breath = (frame_rms_db < (adaptive_start_db + 4.5)
+        && onset_vad < 0.72
+        && onset_prim < 0.62)
+        || (hi_rms >= low_rms * 0.90
+            && frame_rms_db < (adaptive_start_db + 8.0)
+            && onset_vad < 0.78
+            && onset_prim < 0.65);
+    // 3. Distant room noise (kitchen, other-room voice): low-level far-field energy with
+    //    weak AI speech confidence — never close-mic speech.
+    let is_distant_room_noise =
+        frame_rms_db < (adaptive_start_db + 8.0) && onset_prim < 0.36 && onset_vad < 0.78;
+    is_unvoiced_crunch || is_soft_breath || is_distant_room_noise
 }
 
 /// Evaluates per-frame close-mic voice onset and continuation with zero-latency AI lookahead.
@@ -2492,14 +2506,17 @@ impl MicEngine {
         devices
     }
 
-    /// True when a saved profile still carries the legacy underscored Linux mic
-    /// sink selection (pre-task-028 names). Such selections must resolve to the
+    /// True when a saved profile still carries a legacy Linux mic sink selection
+    /// (pre-task-028 names, plus the truncated `Streamer` description that old
+    /// `pactl load-module` calls produced). Such selections must resolve to the
     /// current `streamer_kit_mic_sink` node even though the friendly description
-    /// is now "Streamer Kit Mic".
+    /// is now `StreamerKit-Mic`.
     #[cfg(target_os = "linux")]
     fn is_legacy_mic_sink_selection(wanted: &str) -> bool {
         wanted.eq_ignore_ascii_case("Streamer_Kit_Mic_Sink")
             || wanted.eq_ignore_ascii_case("Streamer Kit Mic")
+            || wanted.eq_ignore_ascii_case("StreamerKit-Mic")
+            || wanted.eq_ignore_ascii_case("Streamer")
     }
 
     #[cfg(target_os = "linux")]
@@ -5279,24 +5296,38 @@ mod dsp_probe {
             "High-frequency crunches must not open the Voice Gate from silence"
         );
 
-        // 2. Soft near-threshold nose/mouth breathing (-39.5 dBFS vs -40.0 dBFS adaptive
-        //    start, i.e. inside the +1.0 dB breath margin) -> BLOCKED.
+        // 2. Nose breathing +3.0 dB above threshold (-37.0 vs -40.0 adaptive start)
+        //    with weak AI confidence -> BLOCKED.
         assert!(
-            is_chew_or_breath_onset(false, 0.02, 0.025, -39.5, adaptive_start_db, 0.50, 0.45),
-            "Soft breathing near the threshold must not open the Voice Gate"
+            is_chew_or_breath_onset(false, 0.02, 0.025, -37.0, adaptive_start_db, 0.55, 0.45),
+            "Nose breathing above the threshold must not open the Voice Gate"
         );
 
-        // 2b. Soft whispered word start within +1..+3 dB of the adaptive start with mid AI
-        //     confidence -> OPENS cleanly (the old +3.0 dB margin wrongly blocked these).
+        // 2b. Airy close-mic nose exhale (hi_rms ≈ low_rms, +6 dB above threshold,
+        //     weak AI confidence) -> BLOCKED by the soft-breath clause.
         assert!(
-            !is_chew_or_breath_onset(false, 0.02, 0.021, -38.5, adaptive_start_db, 0.55, 0.50),
-            "Soft whispered word starts must open the Voice Gate cleanly"
+            is_chew_or_breath_onset(false, 0.02, 0.021, -34.0, adaptive_start_db, 0.60, 0.50),
+            "Airy close-mic nose exhales must not open the Voice Gate"
+        );
+
+        // 2c. Distant kitchen noise / other-room voice (low level, weak AI speech
+        //     confidence) -> BLOCKED by far-field rejection.
+        assert!(
+            is_chew_or_breath_onset(false, 0.03, 0.015, -35.0, adaptive_start_db, 0.68, 0.22),
+            "Distant room noise must not open the Voice Gate"
         );
 
         // 3. Real voiced speech (low-mid dominant, strong AI confidence) -> OPENS immediately.
         assert!(
             !is_chew_or_breath_onset(false, 0.05, 0.02, -24.0, adaptive_start_db, 0.85, 0.80),
             "Real close-mic speech must open the Voice Gate without delay"
+        );
+
+        // 3b. Soft close-mic voiced speech with strong AI confidence -> OPENS cleanly
+        //     despite sitting near the threshold.
+        assert!(
+            !is_chew_or_breath_onset(false, 0.02, 0.021, -38.5, adaptive_start_db, 0.80, 0.68),
+            "Soft close-mic voiced speech with strong AI must open the Voice Gate cleanly"
         );
 
         // 4. Already-open gate is NEVER suppressed mid-sentence, even on crunch-like frames.
@@ -5409,8 +5440,12 @@ mod linux_mic_migration_tests {
         assert!(MicEngine::is_legacy_mic_sink_selection("Streamer_Kit_Mic_Sink"));
         assert!(MicEngine::is_legacy_mic_sink_selection("streamer_kit_mic_sink"));
         assert!(MicEngine::is_legacy_mic_sink_selection("Streamer Kit Mic"));
+        // Task 029: space-free description + truncated "Streamer" from old pactl calls.
+        assert!(MicEngine::is_legacy_mic_sink_selection("StreamerKit-Mic"));
+        assert!(MicEngine::is_legacy_mic_sink_selection("Streamer"));
         assert!(!MicEngine::is_legacy_mic_sink_selection("Streamer Kit Stream Mix"));
         assert!(!MicEngine::is_legacy_mic_sink_selection("streamer_kit_stream_mix"));
+        assert!(!MicEngine::is_legacy_mic_sink_selection("StreamerKit-StreamMix"));
         assert!(!MicEngine::is_legacy_mic_sink_selection(""));
     }
 }

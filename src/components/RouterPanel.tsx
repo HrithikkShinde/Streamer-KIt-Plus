@@ -1524,14 +1524,14 @@ export default function RouterPanel() {
               <div className="bg-[#0d1017] border border-white/[0.07] rounded-xl p-3.5 space-y-2.5">
                 <div className="font-bold text-emerald-300">
                   {IS_LINUX
-                    ? "Linux PipeWire Stream Sink — Streamer Kit Stream Mix"
+                    ? "Linux PipeWire Stream Sink — StreamerKit-StreamMix"
                     : 'Bundled Driver — "Stream Audio (Streamer Kit)"'}
                 </div>
                 <p className="text-[11px] text-zinc-400 leading-relaxed">
                   {IS_LINUX ? (
                     <>
                       Native PipeWire/PulseAudio virtual sink at 48 kHz (no driver install needed).
-                      Capture <strong className="text-zinc-100">Monitor of Streamer Kit Stream Mix</strong> in OBS for your separated stream audio.
+                      Capture <strong className="text-zinc-100">Monitor of StreamerKit-StreamMix</strong> in OBS for your separated stream audio.
                     </>
                   ) : (
                     <>
