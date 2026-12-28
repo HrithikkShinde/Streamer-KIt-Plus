@@ -200,8 +200,16 @@ mod pulse_simple {
             // for refills in 10 ms chunks (FRAME_SIZE samples) so writes stay responsive.
             let safe_frames = target_frames.max(2400);
             let tlen_bytes = safe_frames.saturating_mul(channels as u32).saturating_mul(4);
+            // Hard cap at ~2x the target buffer (~100 ms @ 48 kHz, 037): with the
+            // old `u32::MAX` and unreported (0 usec) latency telemetry the drift
+            // loop could pad silence until the server queued ~800 ms of audio
+            // (0.8 s voice delay). PipeWire can now physically never exceed ~100 ms.
+            let max_bytes = safe_frames
+                .saturating_mul(2)
+                .saturating_mul(channels as u32)
+                .saturating_mul(4);
             let attr = PaBufferAttr {
-                maxlength: u32::MAX,
+                maxlength: max_bytes,
                 tlength: tlen_bytes,
                 prebuf: 0,
                 minreq: (nnnoiseless::FRAME_SIZE as u32)
@@ -317,6 +325,14 @@ fn decide_linux_drift_action(
     if out_lat_ms > 250.0 || in_lat_ms > 220.0 {
         // Massive OS sleep/freeze only — never during normal speech.
         return LinuxDriftAction::EmergencyFlush;
+    }
+    // PipeWire/PulseAudio reports `0 usec` (0.0 ms) latency for virtual sinks
+    // (telemetry unavailable). Since 0.0 < 24.0 the silence branch below would
+    // pad fake 10 ms frames forever and grow the playback buffer to ~800 ms
+    // (0.8 s voice delay, 037). Treat unreported latency (<= 0.5 ms) as inert;
+    // a genuine capture freeze (in_lat_ms > 220) already flushed above.
+    if out_lat_ms <= 0.5 {
+        return LinuxDriftAction::Normal;
     }
     if is_silent_frame {
         if out_lat_ms < 24.0 {
@@ -5729,6 +5745,12 @@ mod linux_drift_controller_tests {
         assert_eq!(decide_linux_drift_action(50.0, f32::INFINITY, true), Normal);
         assert_eq!(decide_linux_drift_action(-1.0, 21.3, true), Normal);
         assert_eq!(decide_linux_drift_action(50.0, -5.0, false), Normal);
+        // PipeWire `0 usec` unreported latency (037): NEVER pad fake silence and
+        // NEVER stretch speech; only a genuine capture freeze (in > 220 ms) flushes.
+        assert_eq!(decide_linux_drift_action(0.0, 0.0, true), Normal);
+        assert_eq!(decide_linux_drift_action(0.0, 0.0, false), Normal);
+        assert_eq!(decide_linux_drift_action(0.5, 21.3, true), Normal);
+        assert_eq!(decide_linux_drift_action(0.0, 240.0, true), EmergencyFlush);
     }
 
     #[test]
