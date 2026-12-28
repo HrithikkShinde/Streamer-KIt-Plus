@@ -1359,7 +1359,7 @@ pub fn open_url_in_browser(url: &str) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         let _ = std::process::Command::new(system32_binary("rundll32.exe"))
-            .args(["url.dll,FileProtocolHandler", normalized])
+            .args(["url.dll,FileProtocolHandler", &normalized])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
     }
