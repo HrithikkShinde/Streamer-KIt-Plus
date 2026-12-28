@@ -57,6 +57,26 @@ pub struct AppState {
     pub server_port: u16,
 }
 
+/// Pure guard for Linux GTK3/tao-0.38.0: `WindowRequest::CursorIgnoreEvents(true)`
+/// unwraps `gtk_window.window()` which is `None` while a window is hidden/unrealized.
+/// Only allow `ignore = true` when the window is currently visible; `ignore = false`
+/// is always safe.
+#[cfg(any(target_os = "linux", test))]
+fn should_apply_linux_cursor_ignore(ignore: bool, is_visible: bool) -> bool {
+    !ignore || is_visible
+}
+
+fn set_ignore_cursor_events_safe(win: &tauri::WebviewWindow, ignore: bool) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let visible = win.is_visible().unwrap_or(false);
+        if !should_apply_linux_cursor_ignore(ignore, visible) {
+            return Ok(());
+        }
+    }
+    win.set_ignore_cursor_events(ignore).map_err(|e| e.to_string())
+}
+
 #[cfg(target_os = "linux")]
 fn hide_window_linux_safe(app: &AppHandle, label: &str, delay_ms: u64) {
     let app_handle = app.clone();
@@ -68,10 +88,11 @@ fn hide_window_linux_safe(app: &AppHandle, label: &str, delay_ms: u64) {
         let h = app_handle.clone();
         let _ = app_handle.run_on_main_thread(move || {
             if let Some(win) = h.get_webview_window(&label_owned) {
-                // On KDE Plasma / Wayland, GTK3 hide() alone can leave the toplevel
-                // mapped on screen. Always minimize() first (unconditionally - the
-                // is_visible() check raced the compositor and skipped it on Wayland),
-                // then hide() so the window is truly gone from screen + taskbar.
+                // Remove from KDE/Wayland left Taskbar so the app lives ONLY in the
+                // right-side System Tray while hidden, then minimize + hide so
+                // Wayland unmaps the toplevel cleanly.
+                let _ = win.set_skip_taskbar(true);
+                let _ = win.hide();
                 let _ = win.minimize();
                 let _ = win.hide();
             }
@@ -890,7 +911,7 @@ async fn apply_streamer_mode_internal(
             }
             #[cfg(target_os = "linux")]
             if let Some(win) = app_hud.get_webview_window("chat-overlay") {
-                let _ = win.set_ignore_cursor_events(clickthrough);
+                let _ = set_ignore_cursor_events_safe(&win, clickthrough);
             }
             #[cfg(not(any(windows, target_os = "linux")))]
             let _ = (&app_hud, clickthrough);
@@ -1766,7 +1787,7 @@ fn apply_overlay_visibility_internal(
                 let _ = hide_cap;
                 win.show().map_err(|e| e.to_string())?;
                 win.set_always_on_top(true).map_err(|e| e.to_string())?;
-                let _ = win.set_ignore_cursor_events(clickthrough);
+                let _ = set_ignore_cursor_events_safe(&win, clickthrough);
             }
         } else {
             win.hide().map_err(|e| e.to_string())?;
@@ -1810,12 +1831,13 @@ fn apply_overlay_clickthrough_internal(
                 let _ = app.emit("chat-config-updated", &cfg);
             }
         }
-        win.set_ignore_cursor_events(clickthrough)
-            .map_err(|e| e.to_string())?;
+        // Realize the GDK window BEFORE setting cursor-ignore: tao-0.38.0 panics
+        // (`unwrap()` on `gtk_window.window()`) when ignore=true on a hidden window.
         if auto_show {
             win.show().map_err(|e| e.to_string())?;
             let _ = win.set_always_on_top(true);
         }
+        set_ignore_cursor_events_safe(&win, clickthrough)?;
         #[cfg(windows)]
         apply_ghost_hud_win32_flags(&win, hide_cap, clickthrough);
         let _ = win.emit("overlay-lock-changed", clickthrough);
@@ -1916,7 +1938,7 @@ fn update_chat_config(
         {
             let _ = hide;
             if let Some(win) = app_hud.get_webview_window("chat-overlay") {
-                let _ = win.set_ignore_cursor_events(clickthrough);
+                let _ = set_ignore_cursor_events_safe(&win, clickthrough);
             }
         }
         #[cfg(not(any(windows, target_os = "linux")))]
@@ -2000,7 +2022,7 @@ async fn connect_chats(
         {
             let _ = hide;
             if let Some(win) = app_hud.get_webview_window("chat-overlay") {
-                let _ = win.set_ignore_cursor_events(clickthrough);
+                let _ = set_ignore_cursor_events_safe(&win, clickthrough);
             }
         }
         #[cfg(not(any(windows, target_os = "linux")))]
@@ -2570,7 +2592,7 @@ pub fn run() {
                     let _ = overlay_win
                         .set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
                 }
-                let _ = overlay_win.set_ignore_cursor_events(true);
+                let _ = set_ignore_cursor_events_safe(&overlay_win, true);
                 #[cfg(windows)]
                 apply_ghost_hud_win32_flags(&overlay_win, init_chat_cfg.hide_from_capture, true);
             }
@@ -3597,4 +3619,20 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Streamer Kit");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_apply_linux_cursor_ignore;
+
+    #[test]
+    fn linux_cursor_ignore_guard_blocks_hidden_window_panic() {
+        // Hidden window -> skip to prevent tao-0.38.0 unwrap() panic
+        assert!(!should_apply_linux_cursor_ignore(true, false));
+        // Visible window -> safe to apply ignore
+        assert!(should_apply_linux_cursor_ignore(true, true));
+        // Clearing ignore is always safe, realized or not
+        assert!(should_apply_linux_cursor_ignore(false, false));
+        assert!(should_apply_linux_cursor_ignore(false, true));
+    }
 }
