@@ -130,11 +130,12 @@ mod pulse_simple {
             channels: u8,
             frag_frames: u32,
         ) -> Result<Self, String> {
-            // PipeWire manages the capture ring at its native 1024-sample (21.3 ms)
-            // quantum; a smaller fragsize (e.g. 480 frames / 10 ms) micro-underruns
-            // continuously and produces static. fragsize: u32::MAX lets the server
-            // own the buffering entirely.
-            let _ = frag_frames;
+            // Capture fragsize must floor at PipeWire's native 1024-sample quantum
+            // (21.3 ms @ 48 kHz). A smaller value (e.g. 480 frames / 10 ms)
+            // micro-underruns continuously against the 1024-sample quantum and
+            // produces static, while u32::MAX stalls pipewire-pulse at QUANT = 0 /
+            // RATE = 0 and kills capture entirely (033 live pw-top diagnosis).
+            let frag_bytes = super::linux_record_frag_bytes(frag_frames, channels);
             let app = CString::new("Streamer Kit").map_err(|e| e.to_string())?;
             let stream = CString::new("AI Mic Input").map_err(|e| e.to_string())?;
             let dev_c = match device.map(str::trim).filter(|s| !s.is_empty()) {
@@ -151,7 +152,7 @@ mod pulse_simple {
                 tlength: u32::MAX,
                 prebuf: u32::MAX,
                 minreq: u32::MAX,
-                fragsize: u32::MAX,
+                fragsize: frag_bytes,
             };
             let mut err: c_int = 0;
             let raw = unsafe {
@@ -259,6 +260,12 @@ mod pulse_simple {
             }
         }
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_record_frag_bytes(frag_frames: u32, channels: u8) -> u32 {
+    let safe_frames = frag_frames.max(1024);
+    safe_frames.saturating_mul(channels.max(1) as u32).saturating_mul(4)
 }
 
 #[cfg(target_os = "linux")]
@@ -5428,6 +5435,24 @@ fn sanitize_mic_dsp_settings(s: &mut MicDspSettings) {
         sanitize_finite(s.broadcast.deesser_amount, 0.0, 1.0, default_deesser_amount());
     s.broadcast.target_lufs =
         sanitize_finite(s.broadcast.target_lufs, -28.0, -10.0, default_target_lufs());
+}
+
+#[cfg(test)]
+mod linux_record_frag_bytes_tests {
+    use super::linux_record_frag_bytes;
+
+    #[test]
+    fn linux_record_frag_bytes_enforces_pipewire_quantum_floor() {
+        // 480-frame (10 ms) request floors to PipeWire's 1024-sample quantum: 1024 * 1 * 4
+        assert_eq!(linux_record_frag_bytes(480, 1), 4096);
+        // Zero frames floor to the quantum as well.
+        assert_eq!(linux_record_frag_bytes(0, 1), 4096);
+        // Already at/above the floor: exact stereo byte size, no inflation.
+        assert_eq!(linux_record_frag_bytes(1024, 2), 8192);
+        assert_eq!(linux_record_frag_bytes(2048, 1), 8192);
+        // Zero channels safely clamped to 1 (never a 0-byte fragsize).
+        assert_eq!(linux_record_frag_bytes(480, 0), 4096);
+    }
 }
 
 #[cfg(test)]
