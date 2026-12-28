@@ -960,7 +960,9 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
                 ) : (
                   <Shield className="w-3.5 h-3.5" />
                 )}
-                Streamer Mode &amp; Discord (Alt+S)
+                {IS_LINUX
+                  ? "Streamer Mode & Discord Sync"
+                  : "Streamer Mode & Discord (Alt+S)"}
               </div>
               <div className="flex items-center gap-1.5">
                 <span
@@ -983,7 +985,11 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
             <div className="divide-y divide-white/5">
               <SettingRow
                 title="Sync Discord Streamer Mode"
-                hint="Toggles Discord Streamer Mode via linked keybind when pressing Alt+S."
+                hint={
+                  IS_LINUX
+                    ? "Toggle Streamer Mode from the app bar or system tray."
+                    : "Toggles Discord Streamer Mode via linked keybind when pressing Alt+S."
+                }
                 checked={cfg.streamer_mode_discord_sync ?? true}
                 onChange={(v) => pushCfg({ ...cfg, streamer_mode_discord_sync: v })}
               />

@@ -49,6 +49,9 @@ import {
 
 type Tab = "mic" | "router" | "chat" | "music" | "settings";
 
+const IS_LINUX =
+  typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent);
+
 const TABS: { id: Exclude<Tab, "settings">; label: string; sub: string; icon: typeof Mic }[] = [
   { id: "mic", label: "AI Mic Filter", sub: "Sonar Presets & Gate", icon: Mic },
   { id: "router", label: "Audio Router", sub: "Wave Link Dual-Mix", icon: SlidersHorizontal },
@@ -513,19 +516,27 @@ export default function App() {
                 }`}
                 title={
                   flight.streamer_mode_active
-                    ? "Streamer Mode Active — click or press Alt+S to exit & turn off Discord Streamer Mode"
+                    ? IS_LINUX
+                      ? "Streamer Mode Active — click to exit & turn off Discord Streamer Mode"
+                      : "Streamer Mode Active — click or press Alt+S to exit & turn off Discord Streamer Mode"
                     : flight.discord_running
-                    ? "Enable Streamer Mode & auto-enable Discord Streamer Mode (Alt+S)"
-                    : "Enable Streamer Mode — hides Ghost HUD from capture & syncs Discord when open (Alt+S)"
+                    ? IS_LINUX
+                      ? "Enable Streamer Mode & auto-enable Discord Streamer Mode"
+                      : "Enable Streamer Mode & auto-enable Discord Streamer Mode (Alt+S)"
+                    : IS_LINUX
+                      ? "Enable Streamer Mode — hides Ghost HUD from capture & syncs Discord when open"
+                      : "Enable Streamer Mode — hides Ghost HUD from capture & syncs Discord when open (Alt+S)"
                 }
               >
                 {flight.streamer_mode_active ? (
                   <>
-                    <ShieldCheck className="w-3.5 h-3.5 text-cyan-200" /> Streamer Mode ON (Alt+S)
+                    <ShieldCheck className="w-3.5 h-3.5 text-cyan-200" /> Streamer Mode ON
+                    {IS_LINUX ? "" : " (Alt+S)"}
                   </>
                 ) : (
                   <>
-                    <Shield className="w-3.5 h-3.5 text-indigo-400" /> Streamer Mode (Alt+S)
+                    <Shield className="w-3.5 h-3.5 text-indigo-400" /> Streamer Mode
+                    {IS_LINUX ? "" : " (Alt+S)"}
                   </>
                 )}
               </button>
@@ -542,15 +553,20 @@ export default function App() {
                     ? "bg-red-600 hover:bg-red-500 text-white animate-pulse"
                     : "bg-surface-700 hover:bg-surface-600 text-zinc-200 border border-white/10"
                 }`}
-                title="Instant Global Panic / Cough Mute (Alt+M)"
+                title={
+                  IS_LINUX
+                    ? "Instant Global Panic / Cough Mute"
+                    : "Instant Global Panic / Cough Mute (Alt+M)"
+                }
               >
                 {flight.mic_muted ? (
                   <>
-                    <MicOff className="w-3.5 h-3.5" /> MIC MUTED (Alt+M)
+                    <MicOff className="w-3.5 h-3.5" /> MIC MUTED{IS_LINUX ? "" : " (Alt+M)"}
                   </>
                 ) : (
                   <>
-                    <Mic className="w-3.5 h-3.5 text-emerald-400" /> Mic Live (Alt+M)
+                    <Mic className="w-3.5 h-3.5 text-emerald-400" /> Mic Live
+                    {IS_LINUX ? "" : " (Alt+M)"}
                   </>
                 )}
               </button>

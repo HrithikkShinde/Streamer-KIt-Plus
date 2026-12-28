@@ -428,7 +428,10 @@ fn get_app_version_info() -> AppVersionInfo {
 }
 
 #[tauri::command]
-async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+async fn check_for_updates(window: tauri::WebviewWindow) -> Result<UpdateCheckResult, String> {
+    if window.label() != "main" {
+        return Err("Checking for updates is only permitted from the main window.".into());
+    }
     check_github_releases().await
 }
 
@@ -655,13 +658,17 @@ fn get_mic_settings(state: State<'_, AppState>) -> MicDspSettings {
 
 #[tauri::command]
 fn update_mic_settings(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     settings: MicDspSettings,
     persist: Option<bool>,
-) -> MicDspSettings {
-    state
+) -> Result<MicDspSettings, String> {
+    if window.label() != "main" {
+        return Err("Updating mic settings is only permitted from the main window.".into());
+    }
+    Ok(state
         .mic
-        .update_settings_with_persist(settings, persist.unwrap_or(true))
+        .update_settings_with_persist(settings, persist.unwrap_or(true)))
 }
 
 #[tauri::command]
@@ -691,10 +698,14 @@ async fn list_audio_devices() -> Result<(Vec<AudioDeviceInfo>, Vec<AudioDeviceIn
 
 #[tauri::command]
 async fn start_mic_engine(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     input_device: Option<String>,
     output_device: Option<String>,
 ) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Starting the mic engine is only permitted from the main window.".into());
+    }
     let mic = state.mic.clone();
     let router = state.router.clone();
     let app_settings = state.app_settings.clone();
@@ -718,7 +729,13 @@ async fn start_mic_engine(
 }
 
 #[tauri::command]
-async fn stop_mic_engine(state: State<'_, AppState>) -> Result<(), String> {
+async fn stop_mic_engine(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Stopping the mic engine is only permitted from the main window.".into());
+    }
     let mic = state.mic.clone();
     tokio::task::spawn_blocking(move || mic.set_user_stopped())
         .await
@@ -740,9 +757,13 @@ fn reset_mic_latency_stats(state: State<'_, AppState>) {
 
 #[tauri::command]
 async fn resync_audio_engines(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    if window.label() != "main" {
+        return Err("Resyncing audio engines is only permitted from the main window.".into());
+    }
     let mic = state.mic.clone();
     let router = state.router.clone();
     let app_settings = state.app_settings.clone();
@@ -1093,18 +1114,33 @@ async fn send_discord_keybind_after_delay(
 }
 
 #[tauri::command]
-fn toggle_mic_mute(app: AppHandle, state: State<'_, AppState>) -> bool {
+fn toggle_mic_mute(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("Toggling mic mute is only permitted from the main window.".into());
+    }
     let next = !state.mic.is_muted();
     state.mic.set_muted(next);
     let _ = app.emit("mic-mute-changed", next);
-    next
+    Ok(next)
 }
 
 #[tauri::command]
-fn set_mic_muted(app: AppHandle, state: State<'_, AppState>, muted: bool) -> bool {
+fn set_mic_muted(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    muted: bool,
+) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("Setting mic mute is only permitted from the main window.".into());
+    }
     state.mic.set_muted(muted);
     let _ = app.emit("mic-mute-changed", muted);
-    muted
+    Ok(muted)
 }
 
 #[tauri::command]
@@ -1190,11 +1226,15 @@ fn open_main_router(app: AppHandle, state: State<'_, AppState>) {
 
 #[tauri::command]
 async fn update_router_strip(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     strip: StripConfig,
     persist: Option<bool>,
 ) -> Result<RouterState, String> {
+    if window.label() != "main" && window.label() != "volume-mixer" {
+        return Err("Updating the router is only permitted from the main or Volume Mixer window.".into());
+    }
     let router = state.router.clone();
     let should_persist = persist.unwrap_or(true);
     let updated =
@@ -1222,6 +1262,7 @@ async fn assign_router_app(
 
 #[tauri::command]
 async fn update_router_master(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     monitor_master_volume: f32,
@@ -1232,6 +1273,9 @@ async fn update_router_master(
     auto_duck_enabled: bool,
     persist: Option<bool>,
 ) -> Result<RouterState, String> {
+    if window.label() != "main" && window.label() != "volume-mixer" {
+        return Err("Updating the router is only permitted from the main or Volume Mixer window.".into());
+    }
     let router = state.router.clone();
     let should_persist = persist.unwrap_or(true);
     let updated = tokio::task::spawn_blocking(move || {
@@ -1296,11 +1340,15 @@ fn get_router_audio_urls(state: State<'_, AppState>) -> (String, String, String)
 
 #[tauri::command]
 async fn set_router_stream_cable(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     device_name: String,
     custom_label: Option<String>,
 ) -> Result<RouterState, String> {
+    if window.label() != "main" && window.label() != "volume-mixer" {
+        return Err("Setting the stream cable is only permitted from the main or Volume Mixer window.".into());
+    }
     let router = state.router.clone();
     let updated =
         tokio::task::spawn_blocking(move || router.set_stream_cable(device_name, custom_label))
@@ -1912,10 +1960,14 @@ fn clear_chat_messages(app: AppHandle, state: State<'_, AppState>) {
 
 #[tauri::command]
 async fn connect_chats(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     mut config: ChatConfig,
 ) -> Result<ChatStatus, String> {
+    if window.label() != "main" {
+        return Err("Connecting chats is only permitted from the main window.".into());
+    }
     if let Ok(existing) = state.chat.config.lock() {
         if config.overlay_x.is_none() {
             config.overlay_x = existing.overlay_x;

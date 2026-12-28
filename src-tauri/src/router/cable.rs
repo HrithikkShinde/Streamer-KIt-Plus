@@ -1297,8 +1297,19 @@ pub fn run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, Strin
     }
 }
 
-pub fn open_url_in_browser(url: &str) {
-    let trimmed = url.trim();
+/// Host allowlist for `open_url_in_browser` (task 032, audit 031 LOW-1).
+///
+/// Performs the historical sanitization (length cap, control/whitespace/shell
+/// metacharacter rejection) plus `reqwest::Url::parse`, then enforces a strict
+/// host allowlist:
+/// - `http`: loopback only (`127.0.0.1` / `localhost`) — the local overlay server.
+/// - `https`: only the known release hosts (GitHub + its asset CDNs), matched
+///   case-insensitively.
+///
+/// Pure function — no subprocess. Returns the normalized URL string on success,
+/// `None` for anything unsafe or off-allowlist.
+pub fn is_allowed_browser_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > 2048
         || trimmed.chars().any(|c| {
@@ -1307,20 +1318,42 @@ pub fn open_url_in_browser(url: &str) {
                 || matches!(c, '"' | '\'' | '<' | '>' | '&' | '%' | '|' | '^')
         })
     {
-        return;
+        return None;
     }
-    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    let host = parsed.host_str()?;
+    match parsed.scheme() {
+        "http" => {
+            if host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") {
+                Some(parsed.as_str().to_string())
+            } else {
+                None
+            }
+        }
+        "https" => {
+            const ALLOWED_HTTPS_HOSTS: [&str; 4] = [
+                "github.com",
+                "www.github.com",
+                "objects.githubusercontent.com",
+                "release-assets.githubusercontent.com",
+            ];
+            if ALLOWED_HTTPS_HOSTS
+                .iter()
+                .any(|allowed| host.eq_ignore_ascii_case(allowed))
+            {
+                Some(parsed.as_str().to_string())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+pub fn open_url_in_browser(url: &str) {
+    let Some(normalized) = is_allowed_browser_url(url) else {
         return;
     };
-    let Some(host) = parsed.host_str() else {
-        return;
-    };
-    let is_local_http =
-        parsed.scheme() == "http" && (host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost"));
-    if parsed.scheme() != "https" && !is_local_http {
-        return;
-    }
-    let normalized = parsed.as_str();
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1769,5 +1802,43 @@ Source #45
         assert_eq!(parse_pactl_short_names("1\t\n2\t"), Vec::<String>::new());
         // Junk stdout never panics and yields nothing.
         assert_eq!(parse_pactl_short_names("not-json; rm -rf /\n`id`"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn allowed_browser_url_enforces_host_allowlist() {
+        // Task 032 (audit 031 LOW-1): only loopback http + known GitHub hosts.
+        // Accepted: GitHub releases page + local overlay server URLs.
+        assert!(is_allowed_browser_url(
+            "https://github.com/HrithikkShinde/Streamer-KIt-Plus/releases"
+        )
+        .is_some());
+        assert!(is_allowed_browser_url("http://127.0.0.1:17890/overlay/chat").is_some());
+        assert!(is_allowed_browser_url("http://localhost:17890/").is_some());
+        // Case-insensitive host matching on the allowlist.
+        assert!(is_allowed_browser_url("https://GitHub.com/foo/bar").is_some());
+        // Release asset CDNs are allowed.
+        assert!(
+            is_allowed_browser_url("https://objects.githubusercontent.com/github-production/x").is_some()
+        );
+        assert!(is_allowed_browser_url(
+            "https://release-assets.githubusercontent.com/y/z"
+        )
+        .is_some());
+
+        // Rejected: unknown https host, http to a non-loopback host, and
+        // non-http(s) schemes.
+        assert!(is_allowed_browser_url("https://evil.example.com/").is_none());
+        assert!(is_allowed_browser_url("http://github.com/").is_none());
+        assert!(is_allowed_browser_url("javascript:alert(1)").is_none());
+        assert!(is_allowed_browser_url("file:///etc/passwd").is_none());
+
+        // Rejected: shell metacharacters / injection payloads (sanitizer stage).
+        assert!(is_allowed_browser_url("https://github.com/x&id").is_none());
+        assert!(is_allowed_browser_url("https://github.com/x|id").is_none());
+        assert!(is_allowed_browser_url("https://github.com/x'whoami'").is_none());
+        assert!(is_allowed_browser_url("https://github.com/<script>").is_none());
+        assert!(is_allowed_browser_url("https://github.com/x y").is_none());
+        assert!(is_allowed_browser_url("https://github.com/x\r\ny").is_none());
+        assert!(is_allowed_browser_url("").is_none());
     }
 }
