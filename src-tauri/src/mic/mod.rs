@@ -1636,7 +1636,10 @@ fn is_chew_or_breath_onset(
     //    and neither AI classifier has strong speech confidence.
     let is_unvoiced_crunch =
         hi_rms > low_rms * 1.45 && onset_vad < 0.78 && onset_prim < 0.72;
-    // 2. Soft nose/mouth breathing: near threshold with weak AI speech confidence. The
+    // 2. Dull low-frequency impacts (hands/bottles on the desk, table thuds/knocks):
+    //    strong low-mid energy with almost no high-frequency vocal harmonics.
+    let is_dull_impact = hi_rms < low_rms * 0.18 && onset_vad < 0.85;
+    // 3. Soft nose/mouth breathing: near threshold with weak AI speech confidence. The
     //    +4.5 dB first clause catches quiet breaths; the second clause catches airy
     //    close-mic exhales (hi_rms ≈ low_rms) that sit up to +8 dB above threshold.
     let is_soft_breath = (frame_rms_db < (adaptive_start_db + 4.5)
@@ -1646,11 +1649,14 @@ fn is_chew_or_breath_onset(
             && frame_rms_db < (adaptive_start_db + 8.0)
             && onset_vad < 0.78
             && onset_prim < 0.65);
-    // 3. Distant room noise (kitchen, other-room voice): low-level far-field energy with
-    //    weak AI speech confidence — never close-mic speech.
+    // 4. Non-speech knocks / bottles / bangs: RNNoise says "not human speech" regardless
+    //    of loudness — real close-mic speech always carries meaningful VAD confidence.
+    let is_non_speech_knock = onset_vad < 0.28 && onset_prim < 0.72;
+    // 5. Distant room noise (kitchen, other-room voice, louder far-field knocks):
+    //    low-level far-field energy with weak AI speech confidence — never close-mic speech.
     let is_distant_room_noise =
-        frame_rms_db < (adaptive_start_db + 8.0) && onset_prim < 0.36 && onset_vad < 0.78;
-    is_unvoiced_crunch || is_soft_breath || is_distant_room_noise
+        frame_rms_db < (adaptive_start_db + 12.0) && onset_prim < 0.40 && onset_vad < 0.78;
+    is_unvoiced_crunch || is_dull_impact || is_soft_breath || is_non_speech_knock || is_distant_room_noise
 }
 
 /// Evaluates per-frame close-mic voice onset and continuation with zero-latency AI lookahead.
@@ -1694,7 +1700,8 @@ fn evaluate_voice_gate_frame(
     let continuing_own_speech = hysteresis_open
         && frame_rms_db >= (adaptive_start_db - 4.0)
         && (aligned_vad > GATE_HOLD_VAD_THRESHOLD
-            || aligned_prim > GATE_HOLD_PRIM_THRESHOLD
+            || aligned_prim > 0.45
+            || (aligned_prim > GATE_HOLD_PRIM_THRESHOLD && aligned_vad > 0.10)
             || loud_close_fricative);
 
     (strong_close_voice_start, continuing_own_speech)
@@ -5247,14 +5254,50 @@ mod dsp_probe {
             &gate,
             true,
             0.0,
-            0.35, // aligned_prim > GATE_HOLD_PRIM_THRESHOLD (0.28)
+            0.50, // aligned_prim > 0.45 holds the gate open even with zero VAD
             0.0,
             0.0,
             -10.0,
         );
         assert!(
             hold_prim,
-            "Aligned AI prim must hold the gate open during real continuing speech"
+            "Strong aligned AI prim must hold the gate open during real continuing speech"
+        );
+
+        // Weak post-thud room hum (aligned_prim only slightly above GATE_HOLD_PRIM_THRESHOLD
+        // with zero VAD) must NOT hold the gate open — this leaked for 3-4 s after knocks.
+        let (_, hold_hum) = evaluate_voice_gate_frame(
+            -18.0,
+            -58.0,
+            &gate,
+            true,
+            0.0,
+            0.32,
+            0.0,
+            0.0,
+            -10.0,
+        );
+        assert!(
+            !hold_hum,
+            "Weak post-thud room hum must not hold the gate open (prevents 3-4 s post-knock leaks)"
+        );
+
+        // aligned_prim above GATE_HOLD_PRIM_THRESHOLD but with real (weak) aligned VAD
+        // still holds the gate open for genuine low-level speech.
+        let (_, hold_prim_vad) = evaluate_voice_gate_frame(
+            -18.0,
+            -58.0,
+            &gate,
+            true,
+            0.20,
+            0.32,
+            0.0,
+            0.0,
+            -10.0,
+        );
+        assert!(
+            hold_prim_vad,
+            "Moderate aligned prim with aligned VAD must still hold the gate open"
         );
 
         let (_, hold_fric) = evaluate_voice_gate_frame(
@@ -5322,6 +5365,27 @@ mod dsp_probe {
         assert!(
             is_chew_or_breath_onset(false, 0.03, 0.015, -35.0, adaptive_start_db, 0.68, 0.22),
             "Distant room noise must not open the Voice Gate"
+        );
+
+        // 2d. Desk thud / bottle set on desk: strong low-frequency energy, almost no
+        //     high-frequency vocal harmonics -> BLOCKED by dull-impact rejection.
+        assert!(
+            is_chew_or_breath_onset(false, 0.08, 0.008, -20.0, adaptive_start_db, 0.50, 0.55),
+            "Desk thuds and bottles set on the desk must not open the Voice Gate"
+        );
+
+        // 2e. Loud non-speech knock: RNNoise says "not human speech" even at high
+        //     loudness -> BLOCKED by non-speech knock rejection.
+        assert!(
+            is_chew_or_breath_onset(false, 0.04, 0.02, -22.0, adaptive_start_db, 0.18, 0.55),
+            "Loud non-speech knocks must not open the Voice Gate at any loudness"
+        );
+
+        // 2f. Louder distant room knock/noise (+10 dB above threshold, weak AI prim)
+        //     -> BLOCKED by the widened far-field rejection (+12 dB / 0.40).
+        assert!(
+            is_chew_or_breath_onset(false, 0.03, 0.015, -30.0, adaptive_start_db, 0.65, 0.32),
+            "Louder distant room noises must not open the Voice Gate"
         );
 
         // 3. Real voiced speech (low-mid dominant, strong AI confidence) -> OPENS immediately.
