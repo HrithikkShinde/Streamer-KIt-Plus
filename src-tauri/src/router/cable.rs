@@ -1097,7 +1097,7 @@ pub fn open_windows_sound_panel() {}
 ///
 /// Creates (idempotently):
 /// - sink `streamer_kit_mic_sink` (null-sink, 48 kHz stereo) + source
-///   `streamer_kit_mic` (remap-source of the sink monitor, 48 kHz mono) — the
+///   `streamer_kit_mic` (remap-source of the sink monitor, 48 kHz stereo) — the
 ///   virtual mic OBS/Discord/Meld select,
 /// - sink `streamer_kit_stream_mix` (null-sink, 48 kHz stereo) — stream bus.
 ///
@@ -1141,7 +1141,7 @@ pub fn run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, Strin
             "sink_name=streamer_kit_mic_sink",
             "rate=48000",
             "channels=2",
-            r#"sink_properties=device.description="Streamer_Kit_Mic_Sink""#,
+            r#"sink_properties=device.description="Streamer Kit Mic""#,
         ])?;
         if !out.status.success() {
             return Err(PACTL_MISSING.into());
@@ -1164,8 +1164,8 @@ pub fn run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, Strin
             "master=streamer_kit_mic_sink.monitor",
             "source_name=streamer_kit_mic",
             "rate=48000",
-            "channels=1",
-            r#"source_properties=device.description="Streamer_Kit_Mic""#,
+            "channels=2",
+            r#"source_properties=device.description="Streamer Kit Mic""#,
         ])?;
         if !out.status.success() {
             return Err(PACTL_MISSING.into());
@@ -1179,7 +1179,7 @@ pub fn run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, Strin
             "sink_name=streamer_kit_stream_mix",
             "rate=48000",
             "channels=2",
-            r#"sink_properties=device.description="Streamer_Kit_Stream_Mix""#,
+            r#"sink_properties=device.description="Streamer Kit Stream Mix""#,
         ])?;
         if !out.status.success() {
             return Err(PACTL_MISSING.into());
@@ -1189,11 +1189,11 @@ pub fn run_bundled_driver_provisioner(custom_desc: &str) -> Result<String, Strin
 
     if created.is_empty() {
         Ok(format!(
-            "'{label}' is already set up — Streamer Kit Mic (virtual mic) and Stream Mix are ready at 48 kHz. Select 'Streamer_Kit_Mic' under Audio Input Device in Meld Studio."
+            "'{label}' is already set up — Streamer Kit Mic (virtual mic) and Stream Mix are ready at 48 kHz. Select 'Streamer Kit Mic' under Audio Input Device in Meld Studio."
         ))
     } else {
         Ok(format!(
-            "Created {} for '{}' at 48 kHz — select 'Streamer_Kit_Mic' under Audio Input Device in Meld Studio.",
+            "Created {} for '{}' at 48 kHz — select 'Streamer Kit Mic' under Audio Input Device in Meld Studio.",
             created.join(" + "),
             label
         ))
@@ -1463,6 +1463,17 @@ Sink #70
         assert!(!is_mic_virtual_cable_name("Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)"));
         assert!(!is_mic_virtual_cable_name("CABLE In 16 Ch (VB-Audio Virtual Cable)"));
         assert!(!is_mic_virtual_cable_name("Microphone (3- USB PnP Audio Device)"));
+    }
+
+    #[test]
+    fn mic_detector_matches_friendly_clean_names_and_rejects_stream_mix() {
+        // Task 028: clean descriptions with spaces must be recognized as the
+        // virtual mic (sink + remap-source both use "Streamer Kit Mic"), while
+        // the stream bus "Streamer Kit Stream Mix" must never match.
+        assert!(is_mic_virtual_cable_name("Streamer Kit Mic"));
+        assert!(is_mic_virtual_cable_name("streamer kit mic"));
+        assert!(!is_mic_virtual_cable_name("Streamer Kit Stream Mix"));
+        assert!(!is_mic_virtual_cable_name("streamer_kit_stream_mix"));
     }
 
     #[test]

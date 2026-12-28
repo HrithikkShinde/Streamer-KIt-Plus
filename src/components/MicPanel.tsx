@@ -67,6 +67,7 @@ function isDedicatedMicCableName(name: string): boolean {
   }
   return (
     low.includes("streamer kit mic") ||
+    low.includes("streamer_kit_mic") ||
     low.includes("vb-audio virtual cable") ||
     low.includes("cable input") ||
     low.includes("cable output")
@@ -1352,7 +1353,7 @@ export default function MicPanel() {
             <div className="bg-[#11141a] border border-white/[0.07] rounded-xl p-3.5 space-y-2.5">
               <div className="font-bold text-emerald-300">
                 {IS_LINUX
-                  ? "Linux PipeWire Virtual Mic — Streamer_Kit_Mic"
+                  ? "Linux PipeWire Virtual Mic — Streamer Kit Mic"
                   : '1. Bundled Global Mic Driver — "Global Mic (Streamer Kit Mic)"'}
               </div>
               <p className="text-[11px] text-zinc-400 leading-relaxed">
@@ -1360,7 +1361,7 @@ export default function MicPanel() {
                   <>
                     Automatically created in PipeWire/PulseAudio at 48 kHz (no driver install
                     needed). Select{" "}
-                    <strong className="text-zinc-200">Streamer_Kit_Mic</strong> as your input in{" "}
+                    <strong className="text-zinc-200">Streamer Kit Mic</strong> as your input in{" "}
                     <strong className="text-zinc-200">Discord, OBS &amp; games</strong>.
                   </>
                 ) : (

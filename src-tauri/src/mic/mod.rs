@@ -2492,6 +2492,16 @@ impl MicEngine {
         devices
     }
 
+    /// True when a saved profile still carries the legacy underscored Linux mic
+    /// sink selection (pre-task-028 names). Such selections must resolve to the
+    /// current `streamer_kit_mic_sink` node even though the friendly description
+    /// is now "Streamer Kit Mic".
+    #[cfg(target_os = "linux")]
+    fn is_legacy_mic_sink_selection(wanted: &str) -> bool {
+        wanted.eq_ignore_ascii_case("Streamer_Kit_Mic_Sink")
+            || wanted.eq_ignore_ascii_case("Streamer Kit Mic")
+    }
+
     #[cfg(target_os = "linux")]
     fn resolve_linux_pulse_node(kind: &str, wanted: &str) -> Option<String> {
         use std::process::Command;
@@ -2503,10 +2513,12 @@ impl MicEngine {
             .filter(|o| o.status.success())?;
         let pairs =
             crate::router::cable::parse_pactl_named_devices(&String::from_utf8_lossy(&out.stdout));
+        let legacy_mic_sink = kind == "sinks" && Self::is_legacy_mic_sink_selection(wanted);
         pairs
             .into_iter()
             .find(|(node, desc)| {
                 desc.eq_ignore_ascii_case(wanted) || node.eq_ignore_ascii_case(wanted)
+                    || (legacy_mic_sink && node.eq_ignore_ascii_case("streamer_kit_mic_sink"))
             })
             .map(|(node, _)| node)
     }
@@ -5385,4 +5397,20 @@ fn sanitize_mic_dsp_settings(s: &mut MicDspSettings) {
         sanitize_finite(s.broadcast.deesser_amount, 0.0, 1.0, default_deesser_amount());
     s.broadcast.target_lufs =
         sanitize_finite(s.broadcast.target_lufs, -28.0, -10.0, default_target_lufs());
+}
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod linux_mic_migration_tests {
+    use super::MicEngine;
+
+    #[test]
+    fn legacy_mic_sink_selection_matches_old_and_new_names_only() {
+        assert!(MicEngine::is_legacy_mic_sink_selection("Streamer_Kit_Mic_Sink"));
+        assert!(MicEngine::is_legacy_mic_sink_selection("streamer_kit_mic_sink"));
+        assert!(MicEngine::is_legacy_mic_sink_selection("Streamer Kit Mic"));
+        assert!(!MicEngine::is_legacy_mic_sink_selection("Streamer Kit Stream Mix"));
+        assert!(!MicEngine::is_legacy_mic_sink_selection("streamer_kit_stream_mix"));
+        assert!(!MicEngine::is_legacy_mic_sink_selection(""));
+    }
 }
