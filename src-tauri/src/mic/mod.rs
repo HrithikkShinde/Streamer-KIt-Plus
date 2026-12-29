@@ -802,6 +802,10 @@ struct MicDspProcessor {
     scream_consec_frames: u32,
     scream_blend: f32,
 
+    // Studio Mid-Speech De-Breather: sustained-breath frame counter + smooth duck gain
+    breath_consec_frames: u32,
+    breath_duck_gain: f32,
+
     // Stage 2: Post-Denoiser 24 dB/oct Linkwitz-Riley Low-Cut HPF (85 Hz)
     lr4_hpf1: Biquad,
     lr4_hpf2: Biquad,
@@ -940,6 +944,8 @@ impl MicDspProcessor {
             df_raw_delay_idx: 0,
             scream_consec_frames: 0,
             scream_blend: 0.0,
+            breath_consec_frames: 0,
+            breath_duck_gain: 1.0,
             lr4_hpf1,
             lr4_hpf2,
             lookahead_buf: [0.0; LOOKAHEAD_SAMPLES],
@@ -1330,9 +1336,29 @@ impl MicDspProcessor {
                 onset_vad,
                 onset_prim,
             );
+        let mid_speech_breath = cfg.noise_gate.speech_only
+            && update_mid_speech_breath_duck(
+                self.hysteresis_open,
+                scream_active,
+                low_rms,
+                hi_rms,
+                frame_rms_db,
+                adaptive_start_db,
+                aligned_vad,
+                aligned_prim,
+                &mut self.breath_consec_frames,
+                &mut self.breath_duck_gain,
+            );
+        if !cfg.noise_gate.speech_only {
+            self.breath_consec_frames = 0;
+            self.breath_duck_gain = 1.0;
+        }
         let allow_voice_start = strong_close_voice_start && !reject_chew_breath;
 
-        if allow_voice_start || continuing_own_speech || (self.hysteresis_open && scream_active) {
+        if allow_voice_start
+            || (continuing_own_speech && !mid_speech_breath)
+            || (self.hysteresis_open && scream_active)
+        {
             self.hysteresis_open = true;
             self.speech_hold_frames = SPEECH_HOLD_FRAMES;
         } else if self.speech_hold_frames > 0 {
@@ -1345,6 +1371,13 @@ impl MicDspProcessor {
         let gate_attack_coeff = 1.0 - (-1.0 / (GATE_ATTACK_SEC * DSP_SAMPLE_RATE)).exp();
         let gate_release_coeff = 1.0 - (-1.0 / (GATE_RELEASE_SEC * DSP_SAMPLE_RATE)).exp();
         let quiet_for_floor_adapt = !speech_active && aligned_vad < 0.15 && raw_vad < 0.20;
+
+        // Studio Mid-Speech De-Breather: smooth -20 dB duck on sustained mid-speech breaths
+        if self.breath_duck_gain < 0.999 {
+            for s in &mut clean_buf {
+                *s *= self.breath_duck_gain;
+            }
+        }
 
         for i in 0..FRAME_SIZE {
             let mut s = clean_buf[i];
@@ -1787,6 +1820,50 @@ fn is_chew_or_breath_onset(
     let is_distant_room_noise =
         frame_rms_db < (adaptive_start_db + 12.0) && onset_prim < 0.40 && onset_vad < 0.78;
     is_unvoiced_crunch || is_dull_impact || is_soft_breath || is_non_speech_knock || is_distant_room_noise
+}
+
+/// Studio Mid-Speech De-Breather: detects sustained unvoiced breath inhales/exhales
+/// (>= 50 ms / 5 consecutive frames) while the Voice Gate is already open (`hysteresis_open`).
+/// Leaves short crisp consonants ('s', 'f', 't', 'h' < 50 ms), real voiced speech, and
+/// screams 100% untouched. Returns `true` when active breath suppression is engaged
+/// (so `continuing_own_speech` stops extending `speech_hold_frames`) and smoothly updates
+/// `duck_gain` toward `0.10` (-20 dB) with ~25 ms attack and instant ~10 ms voice recovery.
+#[allow(clippy::too_many_arguments)]
+fn update_mid_speech_breath_duck(
+    hysteresis_open: bool,
+    scream_active: bool,
+    low_rms: f32,
+    hi_rms: f32,
+    frame_rms_db: f32,
+    adaptive_start_db: f32,
+    aligned_vad: f32,
+    aligned_prim: f32,
+    consec_frames: &mut u32,
+    duck_gain: &mut f32,
+) -> bool {
+    let is_unvoiced_breath = hysteresis_open
+        && !scream_active
+        && low_rms.is_finite()
+        && hi_rms.is_finite()
+        && frame_rms_db.is_finite()
+        && adaptive_start_db.is_finite()
+        && aligned_vad < 0.22
+        && aligned_prim < 0.50
+        && hi_rms >= low_rms * 0.65
+        && frame_rms_db < (adaptive_start_db + 16.0);
+
+    if is_unvoiced_breath {
+        *consec_frames = consec_frames.saturating_add(1);
+    } else {
+        *consec_frames = 0;
+    }
+
+    let breath_active = *consec_frames >= 5;
+    let target = if breath_active { 0.10 } else { 1.0 };
+    // Smooth ~25 ms duck attack (0.35), instant ~10 ms recovery (0.75) when voice resumes
+    let coeff = if target < *duck_gain { 0.35 } else { 0.75 };
+    *duck_gain = (*duck_gain + coeff * (target - *duck_gain)).clamp(0.10, 1.0);
+    breath_active
 }
 
 /// Evaluates per-frame close-mic voice onset and continuation with zero-latency AI lookahead.
@@ -5627,6 +5704,107 @@ mod dsp_probe {
             !is_chew_or_breath_onset(true, 0.004, 0.012, -24.0, adaptive_start_db, 0.45, 0.40),
             "An already-open Voice Gate must never be cut off"
         );
+    }
+
+    #[test]
+    fn mid_speech_debreather_ducks_sustained_breaths_without_clipping_consonants() {
+        let adaptive_start_db = -40.0;
+        let mut consec = 0u32;
+        let mut duck_gain = 1.0f32;
+
+        // 1. Short 40 ms (4-frame) crisp 's'/'f' consonant: below the 5-frame (50 ms)
+        //    arming threshold => never ducks, gain stays 100% untouched.
+        for _ in 0..4 {
+            let active = update_mid_speech_breath_duck(
+                true,
+                false,
+                0.01,
+                0.03,
+                -35.0,
+                adaptive_start_db,
+                0.10,
+                0.20,
+                &mut consec,
+                &mut duck_gain,
+            );
+            assert!(!active, "A short crisp consonant must never engage breath suppression");
+        }
+        assert_eq!(consec, 4);
+        assert_eq!(duck_gain, 1.0, "Short consonants must be 100% untouched");
+
+        // 2. Sustained 100 ms (10-frame) mid-speech breath with the gate already open:
+        //    frames 1-4 stay below the arming threshold, frame 5 arms suppression, and
+        //    the ~25 ms attack ramp drives duck_gain <= 0.25 by frame 10.
+        consec = 0;
+        duck_gain = 1.0;
+        let mut active_frame5 = false;
+        for i in 1..=10u32 {
+            let active = update_mid_speech_breath_duck(
+                true,
+                false,
+                0.02,
+                0.02,
+                -32.0,
+                adaptive_start_db,
+                0.10,
+                0.25,
+                &mut consec,
+                &mut duck_gain,
+            );
+            if i < 5 {
+                assert!(!active, "Breath frames below 50 ms must not duck yet");
+            } else {
+                active_frame5 = active;
+            }
+        }
+        assert!(active_frame5, "Sustained mid-speech breath must duck from frame 5 onward");
+        assert_eq!(consec, 10);
+        assert!(
+            duck_gain <= 0.25,
+            "Sustained breath must reach deep suppression (-20 dB target) by frame 10 (got {duck_gain})"
+        );
+
+        // 3. Immediate voice resumption: consec resets instantly and duck_gain recovers
+        //    (>= 0.75) on the very first voiced frame — zero clipping of real speech.
+        let active = update_mid_speech_breath_duck(
+            true,
+            false,
+            0.05,
+            0.03,
+            -24.0,
+            adaptive_start_db,
+            0.80,
+            0.75,
+            &mut consec,
+            &mut duck_gain,
+        );
+        assert!(!active, "Real voiced speech must never count as breath");
+        assert_eq!(consec, 0, "Consecutive breath frames must reset the instant voice resumes");
+        assert!(
+            duck_gain >= 0.75,
+            "Duck gain must recover instantly (~10 ms) when voice resumes (got {duck_gain})"
+        );
+
+        // 4. Active scream: breath suppression never touches screams — gain stays 1.0.
+        let mut scream_consec = 0u32;
+        let mut scream_gain = 1.0f32;
+        for _ in 0..8 {
+            let active = update_mid_speech_breath_duck(
+                true,
+                true,
+                0.08,
+                0.10,
+                -12.0,
+                adaptive_start_db,
+                0.10,
+                0.25,
+                &mut scream_consec,
+                &mut scream_gain,
+            );
+            assert!(!active, "Screams must never be ducked by the de-breather");
+        }
+        assert_eq!(scream_consec, 0);
+        assert_eq!(scream_gain, 1.0, "Screams must stay 100% untouched");
     }
 
     #[test]
