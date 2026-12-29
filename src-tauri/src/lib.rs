@@ -2419,6 +2419,10 @@ fn save_backup_to_folder(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("PULSE_PROP").is_none() {
+        std::env::set_var("PULSE_PROP", "node.dont-move=true");
+    }
     #[cfg(windows)]
     let Some(single_instance_guard) = acquire_single_instance_or_focus_existing() else {
         return;
@@ -3116,6 +3120,19 @@ pub fn run() {
             let mic_watchdog = mic_setup.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let sel = mic_watchdog.get_profile().selected_input;
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let pref = if sel.is_empty() {
+                                None
+                            } else {
+                                Some(sel.as_str())
+                            };
+                            MicEngine::enforce_linux_global_mic_guards(pref);
+                        })
+                        .await;
+                    }
                     let c = cfg_watchdog.get();
                     if c.lock_hw_mic_volume {
                         let sel_in = mic_watchdog.get_profile().selected_input;

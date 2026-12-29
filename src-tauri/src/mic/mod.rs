@@ -2754,11 +2754,96 @@ impl MicEngine {
         let legacy_mic_sink = kind == "sinks" && Self::is_legacy_mic_sink_selection(wanted);
         pairs
             .into_iter()
+            .filter(|(node, _)| {
+                !(kind == "sources"
+                    && (is_streamer_kit_virtual_pulse_node(node) || node.ends_with(".monitor")))
+            })
             .find(|(node, desc)| {
                 desc.eq_ignore_ascii_case(wanted) || node.eq_ignore_ascii_case(wanted)
                     || (legacy_mic_sink && node.eq_ignore_ascii_case("streamer_kit_mic_sink"))
             })
             .map(|(node, _)| node)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn resolve_linux_physical_mic_node(preferred: Option<&str>) -> Option<String> {
+        if let Some(w) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(node) = Self::resolve_linux_pulse_node("sources", w) {
+                return Some(node);
+            }
+        }
+        use std::process::Command;
+        let out = Command::new("pactl")
+            .env("LC_ALL", "C")
+            .args(["list", "sources"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let pairs =
+            crate::router::cable::parse_pactl_named_devices(&String::from_utf8_lossy(&out.stdout));
+        pairs
+            .into_iter()
+            .find(|(node, _)| {
+                !is_streamer_kit_virtual_pulse_node(node) && !node.ends_with(".monitor")
+            })
+            .map(|(node, _)| node)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn enforce_linux_global_mic_guards(preferred_input: Option<&str>) {
+        use std::process::Command;
+        // 1. Prevent WirePlumber/KDE self-loop if AI Mic Input was moved onto streamer_kit_mic.
+        let so_out = Command::new("pactl")
+            .env("LC_ALL", "C")
+            .args(["list", "source-outputs"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success());
+        let src_short = Command::new("pactl")
+            .env("LC_ALL", "C")
+            .args(["list", "short", "sources"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success());
+        if let (Some(so), Some(ss)) = (so_out, src_short) {
+            let hijacked = find_hijacked_ai_mic_source_outputs(
+                &String::from_utf8_lossy(&so.stdout),
+                &String::from_utf8_lossy(&ss.stdout),
+            );
+            if !hijacked.is_empty() {
+                if let Some(real_mic) = Self::resolve_linux_physical_mic_node(preferred_input) {
+                    for id in hijacked {
+                        let _ = Command::new("pactl")
+                            .env("LC_ALL", "C")
+                            .args(["move-source-output", &id, &real_mic])
+                            .status();
+                    }
+                }
+            }
+        }
+        // 2. Prevent virtual sinks from remaining System Default Output after card profile changes.
+        let def_sink = Command::new("pactl")
+            .env("LC_ALL", "C")
+            .args(["get-default-sink"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        let sinks_short = Command::new("pactl")
+            .env("LC_ALL", "C")
+            .args(["list", "short", "sinks"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        if let (Some(def), Some(sinks)) = (def_sink, sinks_short) {
+            if let Some(real_sink) = pick_non_virtual_default_sink(&def, &sinks) {
+                let _ = Command::new("pactl")
+                    .env("LC_ALL", "C")
+                    .args(["set-default-sink", &real_sink])
+                    .status();
+            }
+        }
     }
 
     pub fn list_input_devices() -> Vec<AudioDeviceInfo> {
@@ -3501,10 +3586,7 @@ impl MicEngine {
                 // physical mic and virtual sink (zero speaker echo, zero ALSA underruns).
                 boost_realtime_audio_thread();
 
-                let in_node = input_name
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .and_then(|wanted| Self::resolve_linux_pulse_node("sources", wanted));
+                let in_node = Self::resolve_linux_physical_mic_node(input_name.as_deref());
                 let in_label = input_name
                     .clone()
                     .filter(|s| !s.trim().is_empty())
@@ -5900,6 +5982,103 @@ fn sanitize_mic_dsp_settings(s: &mut MicDspSettings) {
         sanitize_finite(s.broadcast.target_lufs, -28.0, -10.0, default_target_lufs());
 }
 
+pub fn is_streamer_kit_virtual_pulse_node(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    low == "streamer_kit_mic"
+        || low == "streamer_kit_mic_sink"
+        || low == "streamer_kit_mic_sink.monitor"
+        || low == "streamer_kit_stream_mix"
+        || low == "streamer_kit_stream_mix.monitor"
+}
+
+/// Parses `pactl list source-outputs` + `pactl list short sources` and returns
+/// numeric source-output IDs of Streamer Kit's `"AI Mic Input"` streams that
+/// WirePlumber/KDE accidentally moved onto `streamer_kit_mic` or a `.monitor` source.
+pub fn find_hijacked_ai_mic_source_outputs(
+    source_outputs_stdout: &str,
+    sources_short_stdout: &str,
+) -> Vec<String> {
+    let mut source_map: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for line in sources_short_stdout.lines() {
+        let mut fields = line.trim().split('\t');
+        if let (Some(idx), Some(node)) = (fields.next(), fields.next()) {
+            let idx = idx.trim();
+            let node = node.trim();
+            if !idx.is_empty() && !node.is_empty() {
+                source_map.insert(idx, node);
+            }
+        }
+    }
+
+    let mut hijacked = Vec::new();
+    let mut cur_id: Option<String> = None;
+    let mut cur_source_idx: Option<String> = None;
+    let mut is_ai_mic_input = false;
+
+    let flush = |hijacked: &mut Vec<String>,
+                 id: &mut Option<String>,
+                 src_idx: &mut Option<String>,
+                 is_ai: &mut bool| {
+        if let (Some(so_id), Some(s_idx)) = (id.take(), src_idx.take()) {
+            if *is_ai {
+                if let Some(&node) = source_map.get(s_idx.as_str()) {
+                    if is_streamer_kit_virtual_pulse_node(node) || node.ends_with(".monitor") {
+                        hijacked.push(so_id);
+                    }
+                }
+            }
+        } else {
+            *id = None;
+            *src_idx = None;
+        }
+        *is_ai = false;
+    };
+
+    for line in source_outputs_stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Source Output #") {
+            flush(&mut hijacked, &mut cur_id, &mut cur_source_idx, &mut is_ai_mic_input);
+            let id_str = rest.trim();
+            if !id_str.is_empty() && id_str.chars().all(|c| c.is_ascii_digit()) {
+                cur_id = Some(id_str.to_string());
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("Source:") {
+            let idx_str = rest.trim();
+            if !idx_str.is_empty() {
+                cur_source_idx = Some(idx_str.to_string());
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("media.name =") {
+            let val = rest.trim().trim_matches('"');
+            if val == "AI Mic Input" {
+                is_ai_mic_input = true;
+            }
+        }
+    }
+    flush(&mut hijacked, &mut cur_id, &mut cur_source_idx, &mut is_ai_mic_input);
+    hijacked
+}
+
+/// If `default_sink` was hijacked by a Streamer Kit virtual sink (`streamer_kit_mic_sink`
+/// or `streamer_kit_stream_mix`), returns the best physical hardware sink from
+/// `pactl list short sinks` (preferring non-HDMI hardware over HDMI).
+pub fn pick_non_virtual_default_sink(
+    default_sink: &str,
+    sinks_short_stdout: &str,
+) -> Option<String> {
+    if !is_streamer_kit_virtual_pulse_node(default_sink) {
+        return None;
+    }
+    let candidates: Vec<String> = crate::router::cable::parse_pactl_short_names(sinks_short_stdout)
+        .into_iter()
+        .filter(|s| !is_streamer_kit_virtual_pulse_node(s))
+        .collect();
+    candidates
+        .iter()
+        .find(|s| !s.to_ascii_lowercase().contains("hdmi"))
+        .or_else(|| candidates.first())
+        .cloned()
+}
+
 #[cfg(test)]
 mod linux_record_frag_bytes_tests {
     use super::{linux_record_frag_bytes, linux_record_max_bytes};
@@ -6035,5 +6214,77 @@ mod linux_mic_migration_tests {
         assert!(!MicEngine::is_legacy_mic_sink_selection("streamer_kit_stream_mix"));
         assert!(!MicEngine::is_legacy_mic_sink_selection("StreamerKit-StreamMix"));
         assert!(!MicEngine::is_legacy_mic_sink_selection(""));
+    }
+}
+
+#[cfg(test)]
+mod linux_global_mic_guard_tests {
+    use super::{find_hijacked_ai_mic_source_outputs, is_streamer_kit_virtual_pulse_node, pick_non_virtual_default_sink};
+
+    #[test]
+    fn virtual_pulse_node_matches_virtual_nodes_and_rejects_hardware() {
+        assert!(is_streamer_kit_virtual_pulse_node("streamer_kit_mic"));
+        assert!(is_streamer_kit_virtual_pulse_node("streamer_kit_mic_sink"));
+        assert!(is_streamer_kit_virtual_pulse_node("streamer_kit_mic_sink.monitor"));
+        assert!(is_streamer_kit_virtual_pulse_node("streamer_kit_stream_mix"));
+        assert!(is_streamer_kit_virtual_pulse_node("streamer_kit_stream_mix.monitor"));
+        assert!(is_streamer_kit_virtual_pulse_node("  Streamer_Kit_Mic  "));
+        assert!(!is_streamer_kit_virtual_pulse_node("alsa_input.usb-BE-2.analog-stereo"));
+        assert!(!is_streamer_kit_virtual_pulse_node("analog-stereo"));
+        assert!(!is_streamer_kit_virtual_pulse_node("hdmi-stereo"));
+        assert!(!is_streamer_kit_virtual_pulse_node(""));
+    }
+
+    #[test]
+    fn hijacked_ai_mic_detection_catches_virtual_and_monitor_sources() {
+        let sources_short = "67\tstreamer_kit_mic\t48000\n\
+68\tstreamer_kit_mic_sink.monitor\t48000\n\
+69\talsa_input.usb-BE-2.analog-stereo\t48000\n";
+        let source_outputs = "Source Output #213\n\
+\tSource: 67\n\
+\tmedia.name = \"AI Mic Input\"\n\
+Source Output #214\n\
+\tSource: 67\n\
+\tmedia.name = \"WEBRTC VoiceEngine\"\n\
+Source Output #215\n\
+\tSource: 69\n\
+\tmedia.name = \"AI Mic Input\"\n\
+Source Output #216\n\
+\tSource: 68\n\
+\tmedia.name = \"AI Mic Input\"\n";
+        assert_eq!(
+            find_hijacked_ai_mic_source_outputs(source_outputs, sources_short),
+            vec!["213".to_string(), "216".to_string()]
+        );
+        // Empty / unknown-source inputs yield nothing and never panic.
+        assert!(find_hijacked_ai_mic_source_outputs("", "").is_empty());
+        assert!(find_hijacked_ai_mic_source_outputs(
+            "Source Output #1\n\tSource: 999\n\tmedia.name = \"AI Mic Input\"\n",
+            sources_short
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn non_virtual_default_sink_prefers_non_hdmi_hardware() {
+        let sinks_short = "1\tstreamer_kit_stream_mix\t48000\n\
+2\thdmi-stereo\t48000\n\
+3\tanalog-stereo\t48000\n";
+        assert_eq!(
+            pick_non_virtual_default_sink("streamer_kit_stream_mix", sinks_short),
+            Some("analog-stereo".to_string())
+        );
+        assert_eq!(
+            pick_non_virtual_default_sink("streamer_kit_mic_sink", sinks_short),
+            Some("analog-stereo".to_string())
+        );
+        // Real hardware default is left untouched.
+        assert_eq!(pick_non_virtual_default_sink("analog-stereo", sinks_short), None);
+        assert_eq!(pick_non_virtual_default_sink("hdmi-stereo", sinks_short), None);
+        // Only virtual sinks available: no safe replacement.
+        assert_eq!(
+            pick_non_virtual_default_sink("streamer_kit_stream_mix", "1\tstreamer_kit_mic_sink\t48000\n"),
+            None
+        );
     }
 }
