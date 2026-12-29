@@ -66,6 +66,22 @@ fn should_apply_linux_cursor_ignore(ignore: bool, is_visible: bool) -> bool {
     !ignore || is_visible
 }
 
+/// Returns `(pre_provision_delay_ms, post_provision_settle_ms, post_boot_resync_delay_ms)`
+/// for Linux startup sequencing.
+/// - On `--autostart` (PC boot), waits 3 s for PipeWire/WirePlumber/USB profiles to settle,
+///   provisions virtual devices, waits 500 ms for WirePlumber links, starts the mic, and runs
+///   one silent post-boot resync 4 s later if still running.
+/// - On manual launch, skips the boot delay and extra resync (instant launch), while still
+///   provisioning strictly BEFORE mic auto-start with a 300 ms link settle.
+#[cfg(any(target_os = "linux", test))]
+fn linux_startup_settle_ms(is_autostart: bool) -> (u64, u64, u64) {
+    if is_autostart {
+        (3_000, 500, 4_000)
+    } else {
+        (0, 300, 0)
+    }
+}
+
 fn set_ignore_cursor_events_safe(win: &tauri::WebviewWindow, ignore: bool) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
@@ -2872,17 +2888,69 @@ pub fn run() {
                 });
             }
 
-            // 0a. Linux: silently ensure PipeWire/PulseAudio virtual nodes exist at startup and
-            // auto-emit `audio-devices-changed` whenever USB mics/headsets hotplug or change profiles.
+            // 0a. Linux: serialize PipeWire provisioning -> link settle -> AI Mic auto-start ->
+            // optional post-boot resync, then keep the hotplug watcher. On `--autostart` (PC boot)
+            // the pre-provision delay lets PipeWire/WirePlumber/USB profiles settle BEFORE the
+            // virtual devices are created, so `mic_auto.start` never races module creation and
+            // WirePlumber port linking (fresh-boot static). One silent post-boot resync then
+            // clears any residual boot-time PipeWire clock/profile jitter automatically.
             #[cfg(target_os = "linux")]
             {
+                let is_autostart = std::env::args().any(|a| a == "--autostart");
+                let auto_devices = mic_setup.auto_start_devices();
+                let mic_auto = mic_setup.clone();
+                let router_auto = router_setup.clone();
+                let cfg_auto = app_settings_setup.clone();
+                let mic_resync = mic_setup.clone();
                 let handle_pa = handle.clone();
                 tauri::async_runtime::spawn(async move {
+                    let (pre_ms, settle_ms, resync_ms) = linux_startup_settle_ms(is_autostart);
+                    if pre_ms > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(pre_ms)).await;
+                    }
                     let _ = tokio::task::spawn_blocking(|| {
                         let _ = router::cable::run_bundled_driver_provisioner("Global Mic");
                     })
                     .await;
                     let _ = handle_pa.emit("audio-devices-changed", ());
+                    if settle_ms > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(settle_ms)).await;
+                    }
+                    if let Some((auto_in, auto_out)) = auto_devices {
+                        let started_ok = tokio::task::spawn_blocking(move || {
+                            if let Some(ref out_dev) = auto_out {
+                                router_auto.release_if_conflicting_with_mic(out_dev);
+                            }
+                            let c = cfg_auto.get();
+                            if c.lock_hw_mic_volume {
+                                let _ = get_or_set_physical_mic_volume(
+                                    auto_in.as_deref(),
+                                    Some(c.hw_mic_target_pct),
+                                    false,
+                                );
+                            }
+                            if let Err(e) = mic_auto.start(auto_in, auto_out) {
+                                eprintln!("[StreamerKit] Deferred AI Mic auto-start failed: {e}");
+                                false
+                            } else {
+                                true
+                            }
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if started_ok && resync_ms > 0 {
+                            tauri::async_runtime::spawn(async move {
+                                tokio::time::sleep(std::time::Duration::from_millis(resync_ms))
+                                    .await;
+                                if mic_resync.wants_running() && mic_resync.is_running() {
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        let _ = mic_resync.attempt_auto_recovery("post-boot settle");
+                                    })
+                                    .await;
+                                }
+                            });
+                        }
+                    }
 
                     let mut last_sig: Option<String> = None;
                     loop {
@@ -2920,6 +2988,9 @@ pub fn run() {
             }
 
             // 0. Deferred AI Mic auto-start (off the main thread, strictly after AudioRouter exists)
+            // Linux runs auto-start inside Block 0a instead, serialized strictly AFTER
+            // PipeWire provisioning + link settle (zero race on fresh boot).
+            #[cfg(not(target_os = "linux"))]
             if let Some((auto_in, auto_out)) = mic_setup.auto_start_devices() {
                 let mic_auto = mic_setup.clone();
                 let router_auto = router_setup.clone();
@@ -3623,7 +3694,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::should_apply_linux_cursor_ignore;
+    use super::{linux_startup_settle_ms, should_apply_linux_cursor_ignore};
 
     #[test]
     fn linux_cursor_ignore_guard_blocks_hidden_window_panic() {
@@ -3634,5 +3705,14 @@ mod tests {
         // Clearing ignore is always safe, realized or not
         assert!(should_apply_linux_cursor_ignore(false, false));
         assert!(should_apply_linux_cursor_ignore(false, true));
+    }
+
+    #[test]
+    fn linux_startup_settle_delays_autostart_and_keeps_manual_launch_fast() {
+        // PC boot: 3 s pre-provision settle + 500 ms link settle + 4 s post-boot resync.
+        assert_eq!(linux_startup_settle_ms(true), (3_000, 500, 4_000));
+        // Manual launch: instant (no boot delay, no extra resync) but still a 300 ms
+        // link settle so provisioning precedes mic auto-start.
+        assert_eq!(linux_startup_settle_ms(false), (0, 300, 0));
     }
 }
