@@ -121,6 +121,20 @@ struct LinuxSingleInstanceGuard {
     _file: std::fs::File,
 }
 
+/// Lock-acquisition attempts for `acquire_linux_single_instance_lock`.
+/// A `--relaunch` child (spawned by the updater via `setsid`) must keep
+/// retrying until the OLD process has cleanly exited and released the flock
+/// (80 × 100 ms ≈ 8 s); a normal launch fails fast (1 attempt) so a second
+/// manual instance exits immediately.
+#[cfg(any(target_os = "linux", test))]
+fn linux_lock_retry_attempts(is_relaunch: bool) -> u32 {
+    if is_relaunch {
+        80
+    } else {
+        1
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn acquire_linux_single_instance_lock() -> Option<LinuxSingleInstanceGuard> {
     use std::os::unix::io::AsRawFd;
@@ -139,12 +153,18 @@ fn acquire_linux_single_instance_lock() -> Option<LinuxSingleInstanceGuard> {
     else {
         return None;
     };
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc == 0 {
-        Some(LinuxSingleInstanceGuard { _file: file })
-    } else {
-        None
+    let is_relaunch = std::env::args().any(|a| a == "--relaunch");
+    let max_attempts = linux_lock_retry_attempts(is_relaunch);
+    for attempt in 0..max_attempts {
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc == 0 {
+            return Some(LinuxSingleInstanceGuard { _file: file });
+        }
+        if attempt + 1 < max_attempts {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
     }
+    None
 }
 
 fn restore_main_window(app: &AppHandle, always_hide_taskbar: bool) {
@@ -3694,7 +3714,9 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{linux_startup_settle_ms, should_apply_linux_cursor_ignore};
+    use super::{
+        linux_lock_retry_attempts, linux_startup_settle_ms, should_apply_linux_cursor_ignore,
+    };
 
     #[test]
     fn linux_cursor_ignore_guard_blocks_hidden_window_panic() {
@@ -3714,5 +3736,14 @@ mod tests {
         // Manual launch: instant (no boot delay, no extra resync) but still a 300 ms
         // link settle so provisioning precedes mic auto-start.
         assert_eq!(linux_startup_settle_ms(false), (0, 300, 0));
+    }
+
+    #[test]
+    fn linux_lock_retry_attempts_waits_for_relaunch_only() {
+        // Updater-spawned `--relaunch` child: retry flock 80 × 100 ms (~8 s) so it
+        // survives until the old process exits cleanly and releases the lock.
+        assert_eq!(linux_lock_retry_attempts(true), 80);
+        // Normal launch: single attempt, exit immediately if another instance runs.
+        assert_eq!(linux_lock_retry_attempts(false), 1);
     }
 }

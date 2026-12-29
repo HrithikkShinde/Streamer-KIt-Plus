@@ -578,6 +578,29 @@ fn system_powershell_path() -> PathBuf {
         .join("powershell.exe")
 }
 
+/// Spawn the new binary fully detached (new session via `setsid`) with the
+/// `--relaunch` marker so the child retries the single-instance flock until
+/// the old process has cleanly exited (see `acquire_linux_single_instance_lock`
+/// in `lib.rs`). Never exits the current process here — `install_release_version`
+/// in `lib.rs` owns the clean shutdown.
+#[cfg(target_os = "linux")]
+fn spawn_detached_relaunch(exe_path: &std::path::Path) {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let mut cmd = std::process::Command::new(exe_path);
+    cmd.arg("--relaunch")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let _ = cmd.spawn();
+}
+
 pub async fn download_and_launch_installer(
     asset_url: &str,
     asset_name: &str,
@@ -825,11 +848,7 @@ pub async fn download_and_launch_installer(
                                 std::fs::Permissions::from_mode(0o755),
                             );
                             if std::fs::rename(&staged, &cur_path).is_ok() {
-                                let _ = Command::new(&cur_path).spawn();
-                                std::thread::spawn(|| {
-                                    std::thread::sleep(std::time::Duration::from_millis(350));
-                                    std::process::exit(0);
-                                });
+                                spawn_detached_relaunch(&cur_path);
                                 return Ok(format!(
                                     "Updated AppImage to {tag_name} — relaunching Streamer Kit..."
                                 ));
@@ -840,7 +859,7 @@ pub async fn download_and_launch_installer(
                     }
                 }
             }
-            let _ = Command::new(&final_path).spawn();
+            spawn_detached_relaunch(&final_path);
             return Ok(format!(
                 "Downloaded and launched {tag_name} from {}.",
                 final_path.display()
@@ -860,11 +879,7 @@ pub async fn download_and_launch_installer(
 
             match status {
                 Ok(s) if s.success() => {
-                    let _ = Command::new("/usr/bin/streamer-kit").spawn();
-                    std::thread::spawn(|| {
-                        std::thread::sleep(std::time::Duration::from_millis(400));
-                        std::process::exit(0);
-                    });
+                    spawn_detached_relaunch(std::path::Path::new("/usr/bin/streamer-kit"));
                     return Ok(format!(
                         "Installed {tag_name} — relaunching Streamer Kit..."
                     ));
@@ -898,11 +913,7 @@ pub async fn download_and_launch_installer(
 
             match status {
                 Ok(s) if s.success() => {
-                    let _ = Command::new("/usr/bin/streamer-kit").spawn();
-                    std::thread::spawn(|| {
-                        std::thread::sleep(std::time::Duration::from_millis(400));
-                        std::process::exit(0);
-                    });
+                    spawn_detached_relaunch(std::path::Path::new("/usr/bin/streamer-kit"));
                     return Ok(format!(
                         "Installed {tag_name} — relaunching Streamer Kit..."
                     ));
