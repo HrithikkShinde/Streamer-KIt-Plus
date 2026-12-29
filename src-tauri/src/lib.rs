@@ -135,6 +135,28 @@ fn linux_lock_retry_attempts(is_relaunch: bool) -> u32 {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinuxShortcutAction {
+    ToggleMicMute,
+    ToggleStreamerMode,
+    ToggleGhostHud,
+    LockGhostHud,
+    PeekGhostHud,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_portal_shortcut_id(id: &str) -> Option<LinuxShortcutAction> {
+    match id.trim() {
+        "toggle-mic-mute" => Some(LinuxShortcutAction::ToggleMicMute),
+        "toggle-streamer-mode" => Some(LinuxShortcutAction::ToggleStreamerMode),
+        "toggle-ghost-hud" => Some(LinuxShortcutAction::ToggleGhostHud),
+        "lock-ghost-hud" => Some(LinuxShortcutAction::LockGhostHud),
+        "peek-ghost-hud" => Some(LinuxShortcutAction::PeekGhostHud),
+        _ => None,
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn acquire_linux_single_instance_lock() -> Option<LinuxSingleInstanceGuard> {
     use std::os::unix::io::AsRawFd;
@@ -3311,6 +3333,235 @@ pub fn run() {
                 });
             }
 
+            // 6b. Linux Wayland/Desktop Global Shortcuts via XDG Portal (`org.freedesktop.portal.GlobalShortcuts`)
+            #[cfg(target_os = "linux")]
+            {
+                let handle_hk = handle.clone();
+                let chat_hk = chat.clone();
+                let mic_hk = mic_setup.clone();
+                let router_hk = router_setup.clone();
+                let cfg_hk = app_settings_setup.clone();
+                let sm_hk = sm_active_setup.clone();
+                let dt_hk = disc_toggled_setup.clone();
+                let dr_hk = disc_running_setup.clone();
+                let br_hk = bcast_running_setup.clone();
+                std::thread::spawn(move || {
+                    use dbus::arg::{PropMap, RefArg, Variant};
+                    use dbus::blocking::Connection;
+                    use dbus::message::MatchRule;
+                    use std::sync::Mutex as StdMutex;
+                    use std::time::Duration;
+
+                    let Ok(conn) = Connection::new_session() else {
+                        return;
+                    };
+                    let proxy = conn.with_proxy(
+                        "org.freedesktop.portal.Desktop",
+                        "/org/freedesktop/portal/desktop",
+                        Duration::from_secs(5),
+                    );
+
+                    let pid = std::process::id();
+                    let req_token = format!("sk_cs_{pid}");
+                    let sess_token = format!("sk_sess_{pid}");
+
+                    let created_session: Arc<StdMutex<Option<String>>> =
+                        Arc::new(StdMutex::new(None));
+                    let expected_req: Arc<StdMutex<Option<String>>> =
+                        Arc::new(StdMutex::new(None));
+                    let cs_cb = created_session.clone();
+                    let er_cb = expected_req.clone();
+
+                    let mr_resp = MatchRule::new_signal("org.freedesktop.portal.Request", "Response");
+                    let Ok(resp_tok) = conn.add_match(
+                        mr_resp,
+                        move |(code, results): (u32, PropMap), _c, msg| {
+                            let path_ok = er_cb
+                                .lock()
+                                .ok()
+                                .and_then(|g| g.clone())
+                                .map(|want| {
+                                    msg.path()
+                                        .map(|p| p.to_string() == want)
+                                        .unwrap_or(false)
+                                })
+                                .unwrap_or(false);
+                            if path_ok && code == 0 {
+                                if let Some(sh) =
+                                    results.get("session_handle").and_then(|v| v.as_str())
+                                {
+                                    if let Ok(mut g) = cs_cb.lock() {
+                                        *g = Some(sh.to_string());
+                                    }
+                                }
+                            }
+                            true
+                        },
+                    ) else {
+                        return;
+                    };
+
+                    let mut cs_opts: PropMap = PropMap::new();
+                    cs_opts.insert("handle_token".into(), Variant(Box::new(req_token)));
+                    cs_opts.insert("session_handle_token".into(), Variant(Box::new(sess_token)));
+
+                    let req_path: dbus::Path<'static> = match proxy
+                        .method_call::<(dbus::Path<'static>,), _, _, _>(
+                            "org.freedesktop.portal.GlobalShortcuts",
+                            "CreateSession",
+                            (cs_opts,),
+                        ) {
+                            Ok((p,)) => p,
+                            Err(_) => {
+                                let _ = conn.remove_match(resp_tok);
+                                return;
+                            }
+                        };
+                    if let Ok(mut g) = expected_req.lock() {
+                        *g = Some(req_path.to_string());
+                    }
+
+                    for _ in 0..25 {
+                        let _ = conn.process(Duration::from_millis(200));
+                        if created_session.lock().ok().and_then(|g| g.clone()).is_some() {
+                            break;
+                        }
+                    }
+                    let _ = conn.remove_match(resp_tok);
+                    let Some(session_str) = created_session.lock().ok().and_then(|g| g.clone())
+                    else {
+                        return;
+                    };
+                    let Ok(session_path) = dbus::Path::new(session_str) else {
+                        return;
+                    };
+
+                    let mr_act =
+                        MatchRule::new_signal("org.freedesktop.portal.GlobalShortcuts", "Activated");
+                    let Ok(_act_tok) = conn.add_match(
+                        mr_act,
+                        move |(_sess, shortcut_id, _ts, _opts): (
+                            dbus::Path<'static>,
+                            String,
+                            u64,
+                            PropMap,
+                        ),
+                              _c,
+                              _m| {
+                            let want_enabled = chat_hk
+                                .config
+                                .lock()
+                                .map(|c| c.hotkeys_enabled)
+                                .unwrap_or(true);
+                            if !want_enabled {
+                                return true;
+                            }
+                            let Some(action) = parse_linux_portal_shortcut_id(&shortcut_id) else {
+                                return true;
+                            };
+                            let h = handle_hk.clone();
+                            let c = chat_hk.clone();
+                            let m = mic_hk.clone();
+                            match action {
+                                LinuxShortcutAction::ToggleMicMute => {
+                                    let next_muted = !m.is_muted();
+                                    m.set_muted(next_muted);
+                                    let _ = h.emit("mic-mute-changed", next_muted);
+                                }
+                                LinuxShortcutAction::ToggleStreamerMode => {
+                                    let r = router_hk.clone();
+                                    let s = cfg_hk.clone();
+                                    let sm = sm_hk.clone();
+                                    let dt = dt_hk.clone();
+                                    let dr = dr_hk.clone();
+                                    let br = br_hk.clone();
+                                    tauri::async_runtime::spawn(async move {
+                                        let _ = apply_streamer_mode_internal(
+                                            h, m, r, c, s, sm, dt, dr, br, None, "Alt+S",
+                                        )
+                                        .await;
+                                    });
+                                }
+                                LinuxShortcutAction::ToggleGhostHud => {
+                                    let h_main = h.clone();
+                                    let _ = h.run_on_main_thread(move || {
+                                        let cur_vis = c
+                                            .overlay_state
+                                            .lock()
+                                            .map(|o| o.visible)
+                                            .unwrap_or(false);
+                                        let _ = apply_overlay_visibility_internal(
+                                            &h_main, &c, !cur_vis,
+                                        );
+                                    });
+                                }
+                                LinuxShortcutAction::LockGhostHud => {
+                                    let h_main = h.clone();
+                                    let _ = h.run_on_main_thread(move || {
+                                        let cur_lock = c
+                                            .overlay_state
+                                            .lock()
+                                            .map(|o| o.clickthrough)
+                                            .unwrap_or(false);
+                                        let _ = apply_overlay_clickthrough_internal(
+                                            &h_main, &c, !cur_lock,
+                                        );
+                                    });
+                                }
+                                LinuxShortcutAction::PeekGhostHud => {
+                                    let h_main = h.clone();
+                                    let _ = h.run_on_main_thread(move || {
+                                        let _ = trigger_peek_internal(&h_main, &c);
+                                    });
+                                }
+                            }
+                            true
+                        },
+                    ) else {
+                        return;
+                    };
+
+                    let shortcut_defs: [(&str, &str, &str); 5] = [
+                        ("toggle-mic-mute", "Mute / Unmute AI Mic", "ALT+m"),
+                        ("toggle-streamer-mode", "Toggle Streamer Mode", "ALT+s"),
+                        ("toggle-ghost-hud", "Toggle Ghost Chat HUD", "ALT+g"),
+                        ("lock-ghost-hud", "Lock / Unlock Ghost Chat HUD", "ALT+l"),
+                        ("peek-ghost-hud", "Peek Ghost Chat HUD", "ALT+c"),
+                    ];
+                    let shortcuts: Vec<(String, PropMap)> = shortcut_defs
+                        .iter()
+                        .map(|(id, desc, trigger)| {
+                            let mut props: PropMap = PropMap::new();
+                            props.insert(
+                                "description".into(),
+                                Variant(Box::new((*desc).to_string())),
+                            );
+                            props.insert(
+                                "preferred_trigger".into(),
+                                Variant(Box::new((*trigger).to_string())),
+                            );
+                            ((*id).to_string(), props)
+                        })
+                        .collect();
+                    let mut bind_opts: PropMap = PropMap::new();
+                    bind_opts.insert(
+                        "handle_token".into(),
+                        Variant(Box::new(format!("sk_bind_{pid}"))),
+                    );
+                    let _ = proxy.method_call::<(dbus::Path<'static>,), _, _, _>(
+                        "org.freedesktop.portal.GlobalShortcuts",
+                        "BindShortcuts",
+                        (session_path, shortcuts, "", bind_opts),
+                    );
+
+                    loop {
+                        if conn.process(Duration::from_millis(250)).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+
             // 7. Non-Destructive Latency Guard, USB Hardware Fault Reconnect & Discord/OBS/Meld Watchdog
             {
                 let handle_rec = handle.clone();
@@ -3715,7 +3966,8 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        linux_lock_retry_attempts, linux_startup_settle_ms, should_apply_linux_cursor_ignore,
+        linux_lock_retry_attempts, linux_startup_settle_ms, parse_linux_portal_shortcut_id,
+        should_apply_linux_cursor_ignore, LinuxShortcutAction,
     };
 
     #[test]
@@ -3745,5 +3997,16 @@ mod tests {
         assert_eq!(linux_lock_retry_attempts(true), 80);
         // Normal launch: single attempt, exit immediately if another instance runs.
         assert_eq!(linux_lock_retry_attempts(false), 1);
+    }
+
+    #[test]
+    fn linux_portal_shortcut_id_maps_all_five_actions_and_rejects_unknown() {
+        assert_eq!(parse_linux_portal_shortcut_id("toggle-mic-mute"), Some(LinuxShortcutAction::ToggleMicMute));
+        assert_eq!(parse_linux_portal_shortcut_id("toggle-streamer-mode"), Some(LinuxShortcutAction::ToggleStreamerMode));
+        assert_eq!(parse_linux_portal_shortcut_id("toggle-ghost-hud"), Some(LinuxShortcutAction::ToggleGhostHud));
+        assert_eq!(parse_linux_portal_shortcut_id("lock-ghost-hud"), Some(LinuxShortcutAction::LockGhostHud));
+        assert_eq!(parse_linux_portal_shortcut_id("peek-ghost-hud"), Some(LinuxShortcutAction::PeekGhostHud));
+        assert_eq!(parse_linux_portal_shortcut_id("unknown"), None);
+        assert_eq!(parse_linux_portal_shortcut_id(""), None);
     }
 }

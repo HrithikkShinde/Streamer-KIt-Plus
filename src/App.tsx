@@ -204,6 +204,35 @@ export default function App() {
     };
   }, [canRunRuntime, inDesktopRuntime]);
 
+  // Linux in-window fallback: Alt+S / Alt+M while the main window is focused
+  // (the XDG GlobalShortcuts portal handles the global case when unfocused).
+  useEffect(() => {
+    if (!IS_LINUX) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) return;
+      const key = e.key.toLowerCase();
+      if (key === "m") {
+        e.preventDefault();
+        invoke("toggle_mic_mute").catch(() => {});
+      } else if (key === "s") {
+        e.preventDefault();
+        invoke("toggle_streamer_mode").catch(() => {});
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const handleToggleStreamerMode = async () => {
     if (togglingStreamerMode) return;
     setTogglingStreamerMode(true);
@@ -516,27 +545,21 @@ export default function App() {
                 }`}
                 title={
                   flight.streamer_mode_active
-                    ? IS_LINUX
-                      ? "Streamer Mode Active — click to exit & turn off Discord Streamer Mode"
-                      : "Streamer Mode Active — click or press Alt+S to exit & turn off Discord Streamer Mode"
+                    ? "Streamer Mode Active — click or press Alt+S to exit & turn off Discord Streamer Mode"
                     : flight.discord_running
-                    ? IS_LINUX
-                      ? "Enable Streamer Mode & auto-enable Discord Streamer Mode"
-                      : "Enable Streamer Mode & auto-enable Discord Streamer Mode (Alt+S)"
-                    : IS_LINUX
-                      ? "Enable Streamer Mode — hides Ghost HUD from capture & syncs Discord when open"
-                      : "Enable Streamer Mode — hides Ghost HUD from capture & syncs Discord when open (Alt+S)"
+                    ? "Enable Streamer Mode & auto-enable Discord Streamer Mode (Alt+S)"
+                    : "Enable Streamer Mode — hides Ghost HUD from capture & syncs Discord when open (Alt+S)"
                 }
               >
                 {flight.streamer_mode_active ? (
                   <>
                     <ShieldCheck className="w-3.5 h-3.5 text-cyan-200" /> Streamer Mode ON
-                    {IS_LINUX ? "" : " (Alt+S)"}
+                    {" (Alt+S)"}
                   </>
                 ) : (
                   <>
                     <Shield className="w-3.5 h-3.5 text-indigo-400" /> Streamer Mode
-                    {IS_LINUX ? "" : " (Alt+S)"}
+                    {" (Alt+S)"}
                   </>
                 )}
               </button>
@@ -553,20 +576,16 @@ export default function App() {
                     ? "bg-red-600 hover:bg-red-500 text-white animate-pulse"
                     : "bg-surface-700 hover:bg-surface-600 text-zinc-200 border border-white/10"
                 }`}
-                title={
-                  IS_LINUX
-                    ? "Instant Global Panic / Cough Mute"
-                    : "Instant Global Panic / Cough Mute (Alt+M)"
-                }
+                title="Instant Global Panic / Cough Mute (Alt+M)"
               >
                 {flight.mic_muted ? (
                   <>
-                    <MicOff className="w-3.5 h-3.5" /> MIC MUTED{IS_LINUX ? "" : " (Alt+M)"}
+                    <MicOff className="w-3.5 h-3.5" /> MIC MUTED{" (Alt+M)"}
                   </>
                 ) : (
                   <>
                     <Mic className="w-3.5 h-3.5 text-emerald-400" /> Mic Live
-                    {IS_LINUX ? "" : " (Alt+M)"}
+                    {" (Alt+M)"}
                   </>
                 )}
               </button>
