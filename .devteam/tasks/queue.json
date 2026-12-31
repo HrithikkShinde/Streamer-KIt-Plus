@@ -150,6 +150,394 @@
       "log": ".devteam/out/013-audit.md",
       "started": "2026-12-27T09:28:44.743842+00:00",
       "finished": "2026-12-27T09:38:04.318771+00:00"
+    },
+    {
+      "id": "014",
+      "title": "Update README.md and docs/USER_GUIDE.md for cross-platform Windows + Linux release",
+      "status": "done",
+      "depends_on": [
+        "013"
+      ],
+      "attempts": 1,
+      "score": "Docs verified + 27/27 Vitest",
+      "log": ".devteam/logs/014.log",
+      "started": "2026-12-27T13:27:10.756684+00:00",
+      "finished": "2026-12-27T13:32:10.622042+00:00"
+    },
+    {
+      "id": "015",
+      "title": "Linux FPS-Safe Output Volume Boost (100-130% + Hardware ALSA Amp 0 dB) and Guaranteed Wayland X-to-Minimize",
+      "status": "done",
+      "depends_on": [
+        "014"
+      ],
+      "attempts": 2,
+      "score": "58/58 Rust + 27/27 Vitest + lint + build",
+      "log": ".devteam/logs/015.log",
+      "started": "2026-12-27T14:03:34.577645+00:00",
+      "finished": "2026-12-27T14:06:21.685954+00:00"
+    },
+    {
+      "id": "016",
+      "title": "Remove Linux +6 dB mic pre-DSP boost, add alsa-utils/xdotool to deb.depends, clean CI bundle dir",
+      "status": "done",
+      "depends_on": [
+        "015"
+      ],
+      "attempts": 1,
+      "score": "58/58 Rust + 27/27 Vitest + lint + build",
+      "log": ".devteam/logs/016.log",
+      "started": "2026-12-27T14:49:56.586686+00:00",
+      "finished": "2026-12-27T14:53:09.209913+00:00"
+    },
+    {
+      "id": "017",
+      "title": "Fix startup Tokio reactor panic when Linux Output Boost is enabled (lib.rs:2497)",
+      "status": "done",
+      "depends_on": [
+        "016"
+      ],
+      "attempts": 1,
+      "started": "2026-12-27T15:07:26.481254+00:00",
+      "finished": "2026-12-27T15:09:42.850901+00:00",
+      "score": "58/58 Rust + release build"
+    },
+    {
+      "id": "018",
+      "title": "Prevent voice gate 1.5s cutoff on sustained loud vocals/screaming + unit test",
+      "status": "done",
+      "depends_on": [
+        "017"
+      ],
+      "attempts": 1,
+      "score": "59/59 Rust",
+      "log": ".devteam/logs/018.log",
+      "started": "2026-12-27T15:18:36.340296+00:00",
+      "finished": "2026-12-27T15:22:44.164255+00:00"
+    },
+    {
+      "id": "019",
+      "title": "Switch Linux Hear Myself (toggle_monitor) from cpal ALSA to direct 48 kHz libpulse-simple",
+      "status": "done",
+      "depends_on": [
+        "018"
+      ],
+      "attempts": 1,
+      "started": "2026-12-27T15:26:51.157493+00:00",
+      "finished": "2026-12-27T15:39:11.328963+00:00",
+      "score": "59/59 Rust"
+    },
+    {
+      "id": "020",
+      "title": "Remove all remaining cpal/ALSA bridge calls in Audio Router on Linux",
+      "status": "done",
+      "depends_on": [
+        "019"
+      ],
+      "attempts": 1,
+      "started": "2026-12-27T15:39:32.520130+00:00",
+      "finished": "2026-12-27T15:54:32.642579+00:00",
+      "score": "59/59 Rust (committed in b4bcf22)"
+    },
+    {
+      "id": "021",
+      "title": "Fix PipeWire quantum micro-underrun buzz (tlength=2048, prebuf=0) and Hear Myself zero-pad clicks",
+      "status": "done",
+      "depends_on": [
+        "020"
+      ],
+      "attempts": 1,
+      "started": "2026-12-27T16:03:21.568161+00:00",
+      "finished": "2026-12-27T16:13:06.644050+00:00",
+      "score": "59/59 Rust"
+    },
+    {
+      "id": "022",
+      "title": "Horror-Game Scream Guard (prevent DeepFilterNet3 & Voice Gate from cutting off loud screams)",
+      "status": "done",
+      "depends_on": [
+        "021"
+      ],
+      "attempts": 1,
+      "started": "2026-12-27T16:21:54.401406+00:00",
+      "finished": "2026-12-27T16:32:07.917090+00:00",
+      "score": "60/60 Rust"
+    },
+    {
+      "id": "023",
+      "title": "Chew & Breath Onset Rejection Guard (Voice Gate)",
+      "status": "done",
+      "depends_on": [
+        "022"
+      ],
+      "attempts": 1,
+      "started": "2026-12-27T16:36:20.872786+00:00",
+      "finished": "2026-12-27T16:43:14.332224+00:00",
+      "score": "61/61 Rust"
+    },
+    {
+      "id": "024",
+      "title": "Tighten Scream Guard (never trigger from silence on mic taps or doorbells)",
+      "status": "done",
+      "depends_on": [
+        "023"
+      ],
+      "attempts": 1,
+      "started": "2026-12-27T16:53:27.626092+00:00",
+      "finished": "2026-12-27T16:58:43.781501+00:00",
+      "score": "61/61 Rust"
+    },
+    {
+      "id": "025",
+      "title": "Remove volume-only sustained_close_vocal so mic taps after speech cannot hold gate open",
+      "status": "done",
+      "depends_on": [
+        "024"
+      ],
+      "attempts": 1,
+      "started": "2026-12-27T17:05:11.819093+00:00",
+      "finished": "2026-12-27T17:11:17.323026+00:00",
+      "score": "61/61 Rust"
+    },
+    {
+      "id": "026",
+      "title": "Full AI Mic DSP & Linux Feature Diagnosis Audit (.devteam/out/026-audit.md)",
+      "status": "done",
+      "depends_on": [
+        "025"
+      ],
+      "attempts": 2,
+      "started": "2026-12-27T17:38:01.472416+00:00",
+      "finished": "2026-12-27T17:48:31.155868+00:00",
+      "score": "Audit complete"
+    },
+    {
+      "id": "027",
+      "title": "Apply verified diagnosis fixes (vocal-bright 60 ms Scream Guard, +1 dB breath margin, 5s hotplug poll)",
+      "status": "done",
+      "depends_on": [
+        "026"
+      ],
+      "attempts": 1,
+      "started": "2026-12-27T17:50:14.360121+00:00",
+      "finished": "2026-12-27T17:57:20.326552+00:00",
+      "score": "61/61 Rust + 27/27 Vitest + lint + build"
+    },
+    {
+      "id": "028",
+      "title": "Permanent universal Linux virtual mic (channels=2, clean 'Streamer Kit Mic' names, auto-migration)",
+      "status": "done",
+      "depends_on": [
+        "027"
+      ],
+      "attempts": 1,
+      "started": "2026-12-28T10:41:03.398221+00:00",
+      "finished": "2026-12-28T10:47:59.975334+00:00",
+      "score": "62/62 Rust + 27/27 Vitest + lint + build"
+    },
+    {
+      "id": "029",
+      "title": "Fix duplicate Out: Streamer (StreamerKit-Mic/StreamMix + stale unload), open_record fragsize=u32::MAX static, nose breathing & distant kitchen rejection",
+      "status": "done",
+      "depends_on": [
+        "028"
+      ],
+      "attempts": 1,
+      "started": "2026-12-28T14:26:19.163837+00:00",
+      "finished": "2026-12-28T14:35:40.660752+00:00",
+      "score": "65/65 Rust + 27/27 Vitest + lint + build"
+    },
+    {
+      "id": "030",
+      "title": "Complete Linux feature-by-feature pipeline inventory (.devteam/out/030-feature-inventory.md)",
+      "status": "done",
+      "depends_on": [
+        "029"
+      ],
+      "attempts": 2,
+      "started": "2026-12-28T14:52:17.133431+00:00",
+      "finished": "2026-12-28T15:03:31.254125+00:00",
+      "score": "66 features audited (50 PASS, 9 PARTIAL, 0 BROKEN, 7 WIN-ONLY)"
+    },
+    {
+      "id": "031",
+      "title": "Full ECC v2.2.3 + Rattle security & code quality audit (.devteam/out/031-ecc-audit.md)",
+      "status": "done",
+      "depends_on": [
+        "030"
+      ],
+      "attempts": 1,
+      "started": "2026-12-28T15:03:51.796406+00:00",
+      "finished": "2026-12-28T15:09:04.794979+00:00",
+      "score": "0 CRIT, 0 HIGH, 2 MED, 2 LOW, 24 PASS"
+    },
+    {
+      "id": "032",
+      "title": "Apply ECC audit hardening fixes (IPC main/mixer window guards, Linux hotkey copy gate, URL host allowlist)",
+      "status": "done",
+      "depends_on": [
+        "031"
+      ],
+      "attempts": 1,
+      "started": "2026-12-28T15:09:34.233973+00:00",
+      "finished": "2026-12-28T15:16:53.867312+00:00",
+      "score": "66/66 Rust + 27/27 Vitest + lint + build + release"
+    },
+    {
+      "id": "033",
+      "title": "Fix PipeWire capture QUANT=0 stall (open_record fragsize floor = 1024 frames / 21.3 ms)",
+      "status": "done",
+      "depends_on": [
+        "032"
+      ],
+      "attempts": 1,
+      "started": "2026-12-28T15:27:55.464255+00:00",
+      "finished": "2026-12-28T15:36:15.755665+00:00",
+      "score": "67/67 Rust + 27/27 Vitest + lint + build + release"
+    },
+    {
+      "id": "034",
+      "title": "Block desk thuds, bottle knocks, distant noises & eliminate 3-4 s post-knock gate leak",
+      "status": "done",
+      "depends_on": [
+        "033"
+      ],
+      "attempts": 1,
+      "started": "2026-12-28T15:44:13.443103+00:00",
+      "finished": "2026-12-28T15:48:29.505806+00:00",
+      "score": "67/67 Rust + 27/27 Vitest + lint + build + release"
+    },
+    {
+      "id": "035",
+      "title": "Zero-blanking PipeWire clock-drift compensation (pa_simple_get_latency + silence trim + 1-sample micro-resampling)",
+      "status": "done",
+      "depends_on": [
+        "034"
+      ],
+      "attempts": 1,
+      "started": "2026-12-28T16:20:13.636561+00:00",
+      "finished": "2026-12-28T16:28:59.405466+00:00",
+      "score": "69/69 Rust + 27/27 Vitest + lint + build + release"
+    },
+    {
+      "id": "036",
+      "title": "Fix Linux tao-0.38.0 crash (set_ignore_cursor_events on hidden window) & remove left-taskbar icon when hidden to tray",
+      "status": "done",
+      "depends_on": [
+        "035"
+      ],
+      "attempts": 1,
+      "started": "2026-12-28T16:41:43.935188+00:00",
+      "finished": "2026-12-28T16:47:47.939567+00:00",
+      "score": "70/70 Rust + 27/27 Vitest + lint + build + pushed"
+    },
+    {
+      "id": "037",
+      "title": "Fix 0.8 s PipeWire delay (treat <=0.5 ms unreported latency as Normal + cap open_playback maxlength to 100 ms)",
+      "status": "done",
+      "depends_on": [
+        "036"
+      ],
+      "attempts": 1,
+      "started": "2026-12-28T17:27:25.581673+00:00",
+      "finished": "2026-12-28T17:32:35.965837+00:00",
+      "score": "70/70 Rust + 27/27 Vitest + lint + build + release"
+    },
+    {
+      "id": "038",
+      "title": "Eliminate 0.8 s Linux voice delay (init DSP before open_record + cap open_record maxlength to 42.6 ms + flush pa_in)",
+      "status": "done",
+      "depends_on": [
+        "037"
+      ],
+      "attempts": 1,
+      "started": "2026-12-28T17:46:21.610287+00:00",
+      "finished": "2026-12-28T17:58:28.545249+00:00",
+      "score": "71/71 Rust + 27/27 Vitest + lint + build + release"
+    },
+    {
+      "id": "039",
+      "title": "Fix Windows CI compile error (&normalized in cable.rs open_url_in_browser)",
+      "status": "done",
+      "depends_on": [
+        "038"
+      ],
+      "attempts": 1,
+      "started": "2026-12-28T18:12:43.198247+00:00",
+      "finished": "2026-12-28T18:16:05.440214+00:00",
+      "score": "71/71 Rust + 27/27 Vitest + lint + build + pushed"
+    },
+    {
+      "id": "040",
+      "title": "Fix Linux boot-time static (serialize PipeWire provisioning before auto-start + autostart settle & post-boot resync)",
+      "status": "done",
+      "depends_on": [
+        "039"
+      ],
+      "attempts": 1,
+      "started": "2026-12-29T09:55:05.020822+00:00",
+      "finished": "2026-12-29T10:05:00.755193+00:00",
+      "score": "72/72 Rust + 27/27 Vitest + lint + build + release"
+    },
+    {
+      "id": "041",
+      "title": "Fix Linux update auto-relaunch (setsid + --relaunch flock retry)",
+      "status": "done",
+      "depends_on": [
+        "040"
+      ],
+      "attempts": 3,
+      "started": "2026-12-29T11:28:53.956857+00:00",
+      "finished": "2026-12-29T11:40:55.947411+00:00",
+      "score": "73/73 Rust + 27/27 Vitest + lint + build"
+    },
+    {
+      "id": "042",
+      "title": "Add Linux Global Hotkeys (Alt+M/S/G/L/C) via XDG GlobalShortcuts portal + in-window fallback",
+      "status": "done",
+      "depends_on": [
+        "041"
+      ],
+      "attempts": 3,
+      "started": "2026-12-29T12:13:27.958690+00:00",
+      "finished": "2026-12-29T12:21:43.670635+00:00",
+      "score": "74/74 Rust + 27/27 Vitest + lint + build + release"
+    },
+    {
+      "id": "043",
+      "title": "Studio Mid-Speech De-Breather (duck sustained >=50 ms unvoiced breaths while gate open without clipping consonants)",
+      "status": "done",
+      "depends_on": [
+        "042"
+      ],
+      "attempts": 1,
+      "started": "2026-12-29T12:39:39.240780+00:00",
+      "finished": "2026-12-29T12:54:04.721465+00:00",
+      "score": "75/75 Rust + 27/27 Vitest + lint + build + release"
+    },
+    {
+      "id": "044",
+      "title": "Permanent Linux Global Mic protection (node.dont-move=true, AI Mic Input self-loop guard, virtual-sink default-output guard)",
+      "status": "done",
+      "depends_on": [
+        "043"
+      ],
+      "attempts": 2,
+      "started": "2026-12-29T16:01:38.380525+00:00",
+      "finished": "2026-12-29T16:16:38.451388+00:00",
+      "score": "78/78 Rust + 27/27 Vitest + lint + build + release (Glimmer-low)"
+    },
+    {
+      "id": "045",
+      "title": "Fix Linux Ghost HUD overlapping/ghosting (WEBKIT_DISABLE_DMABUF_RENDERER=1), lock-fade refresh & minimized Alt+M GlobalShortcuts portal",
+      "status": "done",
+      "depends_on": [
+        "044"
+      ],
+      "attempts": 1,
+      "started": "2026-12-31T14:51:12.505395+00:00",
+      "finished": "2026-12-31T15:01:34.395497+00:00",
+      "score": "80/80 Rust + 27/27 Vitest + lint + build + release (Glimmer-low)"
     }
   ]
 }
