@@ -538,6 +538,16 @@
       "started": "2026-12-31T14:51:12.505395+00:00",
       "finished": "2026-12-31T15:01:34.395497+00:00",
       "score": "80/80 Rust + 27/27 Vitest + lint + build + release (Glimmer-low)"
+    },
+    {
+      "id": "046",
+      "title": "Unified GitHub release: merge Windows + Linux CI into one workflow publishing a single v0.1.* release with all-platform assets (updater-compatible, no Rust changes)",
+      "status": "done",
+      "depends_on": [
+        "045"
+      ],
+      "attempts": 1,
+      "score": "YAML valid; no Rust change; pending push + CI verify"
     }
   ]
 }

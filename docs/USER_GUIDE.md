@@ -21,15 +21,15 @@ Welcome to **Streamer Kit**! This guide walks you step-by-step through installin
 ## 1. Installation & First Launch
 
 ### Choosing the Right Download
-Streamer Kit publishes **two separate release lines** on the **[Releases page](https://github.com/HrithikkShinde/streamer-kit-plus/releases)**: **Windows (`v0.1.*`)** and **Linux (`linux-v0.1.*`)**. Your in-app updater always checks the line matching your OS.
+Every release on the **[Releases page](https://github.com/HrithikkShinde/streamer-kit-plus/releases)** ships **both Windows and Linux installers together**, so you can see both platforms in one place. Your in-app updater auto-selects the file matching your OS.
 
-**Windows (`v0.1.*`) — two `.exe` files:**
+**Windows — two `.exe` files:**
 - **`StreamerKit-Setup-x.x.x.exe` (Recommended):** Standard Windows installer. Creates Start Menu/Desktop shortcuts, supports one-click in-app updates and rollback, and cleanly replaces previous versions.
 - **`StreamerKit.exe` (Portable):** Runs directly without installation. Great for testing or USB drives, but you must install a virtual audio cable manually.
 
 > **Windows SmartScreen notice:** Because Streamer Kit is an open-source indie app without a paid EV code-signing certificate, Windows may show *"Windows protected your PC"*. Click **More info** -> **Run anyway**.
 
-**Linux (`linux-v0.1.*`) — pick the package format for your distro:**
+**Linux — pick the package format for your distro:**
 - **`.AppImage` (Recommended):** universal — works on every distro. Make it executable and run it; no root required. 1-click in-app updates replace it **atomically in-place with no password prompt** (`$APPIMAGE` swap + relaunch).
 - **`.deb`:** Debian, Ubuntu, PikaOS, Pop!_OS, Linux Mint — `sudo apt install ./streamer-kit_*.deb`. In-app updates run `pkexec apt-get install -y --reinstall` (native GUI password prompt) and relaunch.
 - **`.rpm`:** Fedora, Bazzite, Nobara, openSUSE — `sudo dnf install streamer-kit-*.rpm`. In-app updates run `pkexec dnf install -y` and relaunch.
@@ -213,7 +213,7 @@ Click **App Settings** at the **bottom-left** of the sidebar (it highlights gree
   - **Linux:** a built-in 3-second PipeWire/PulseAudio hotplug & profile watcher keeps the mic/router dropdowns in sync when you plug USB devices or switch Sound profiles.
 - **Updates & Rollback:**
   - **Windows:** Click the refresh icon or **Update & Restart** — Streamer Kit streams the setup installer, verifies its official **SHA-256 checksum**, flushes your backup, cleanly shuts down audio/chat sessions, and runs the installer.
-  - **Linux:** the 1-click updater checks the separate **`linux-v0.1.*`** GitHub Releases, verifies the **SHA-256 digest**, and auto-picks your package format: **`.AppImage`** is replaced atomically in-place and relaunched (**no password**); **`.deb` / `.rpm`** install via `pkexec apt-get install -y --reinstall` / `pkexec dnf install -y` (native GUI password prompt) and relaunch.
+  - **Linux:** the 1-click updater checks the latest GitHub Release, verifies the **SHA-256 digest**, and auto-picks your package format: **`.AppImage`** is replaced atomically in-place and relaunched (**no password**); **`.deb` / `.rpm`** install via `pkexec apt-get install -y --reinstall` / `pkexec dnf install -y` (native GUI password prompt) and relaunch.
   - Need to revert a build? Expand **Rollback (2)** to roll back up to **2 recent versions** in one click, or click **Releases** to browse older archives on GitHub.
 - **Backup & Cloud Folder Sync (`.json`):**
   - Click **Export .json** / **Restore .json** to back up or migrate your entire setup (AI Mic presets, Audio Router strips, Chat settings, Now Playing theme, and App Settings).
@@ -265,4 +265,4 @@ Global hotkeys are registered natively on Windows and X11; **Wayland's security 
 - The keybind auto-fill on Linux types the combo with **`xdotool`** — install it first: **`sudo apt install xdotool`** (or your distro's equivalent).
 
 ### Linux: which release do I download?
-- Streamer Kit ships **two separate release lines** on GitHub Releases: Windows **`v0.1.*`** (`StreamerKit-Setup-*.exe`) and Linux **`linux-v0.1.*`** (`.AppImage`, `.deb`, `.rpm`). The in-app updater always checks only the line matching your OS.
+- Every release on GitHub Releases ships **both Windows and Linux installers together** (Windows `StreamerKit-Setup-*.exe`; Linux `.AppImage`, `.deb`, `.rpm`). The in-app updater auto-selects the file matching your OS.

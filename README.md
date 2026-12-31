@@ -154,7 +154,7 @@ Most streamers end up juggling **4 to 6 background apps** just to get clean audi
 
 #### What's inside App Settings
 - **Streamer Mode & Discord Auto-Sync (`Alt+S`):** One click (or `Alt+S`) flips Streamer Mode ON, activates AI Mic + capture-hidden Ghost HUD, and triggers Discord's built-in Streamer Mode via a 15-second **Auto-Fill (3s)** keybind bridge — plus optional **Auto-enable on Meld Studio or OBS**.
-- **Built-in Updater & 2-Version Rollback:** Checks GitHub Releases, verifies official **SHA-256 checksums** automatically, shuts down audio cleanly before installing, and lets you roll back to the previous 2 releases in one click if needed. On Linux the **1-click self-updater** checks the separate `linux-v0.1.*` releases and auto-picks your package format: `.AppImage` is replaced atomically in-place and relaunched (no password), while `.deb`/`.rpm` install via `pkexec apt-get install -y --reinstall` / `pkexec dnf install -y` (native GUI password prompt) and relaunch.
+- **Built-in Updater & 2-Version Rollback:** Checks GitHub Releases, verifies official **SHA-256 checksums** automatically, shuts down audio cleanly before installing, and lets you roll back to the previous 2 releases in one click if needed. Every release ships **both Windows and Linux installers together**, and the updater auto-picks the right file for your OS — on Linux it selects your package format: `.AppImage` is replaced atomically in-place and relaunched (no password), while `.deb`/`.rpm` install via `pkexec apt-get install -y --reinstall` / `pkexec dnf install -y` (native GUI password prompt) and relaunch.
 - **System Tray & Single-Instance Startup:** Close-to-Tray, Minimize-to-Tray, Always-Hide-from-Taskbar, Start Minimized, and startup registration — clicking the shortcut again focuses the existing window instead of opening duplicates. On Linux: system tray via `libayatana-appindicator3`, Wayland-safe Close/Send-to-Tray hide (with minimize fallback), XDG autostart via `~/.config/autostart/streamer-kit.desktop` (`--autostart`), config in `~/.config/streamer-kit/`, and a `flock` single-instance lock in `$XDG_RUNTIME_DIR/streamer-kit-<uid>.lock`.
 - **Full JSON Backup & Cloud Folder Auto-Sync:** Export/restore your entire setup (AI Mic presets, Audio Router strips, Chat filters, Now Playing style, App Settings) in one `.json` file, or point it at a Google Drive / OneDrive folder to auto-save on every clean exit.
 
@@ -165,9 +165,9 @@ Most streamers end up juggling **4 to 6 background apps** just to get clean audi
 > Want a step-by-step walkthrough with OBS / Meld Studio tips and troubleshooting? Read the **[Complete User Guide](docs/USER_GUIDE.md)**.
 
 ### Step 1 — Download & Install
-Download the latest release from **[GitHub Releases](https://github.com/HrithikkShinde/streamer-kit-plus/releases)**. Note there are **two separate release lines**: Windows (`v0.1.*`) and Linux (`linux-v0.1.*`).
+Download the latest release from **[GitHub Releases](https://github.com/HrithikkShinde/streamer-kit-plus/releases)**. Each release ships **both Windows and Linux installers in one place** — pick the file for your OS below (the in-app updater selects the right one for you automatically).
 
-**Windows (`v0.1.*` releases):**
+**Windows — two `.exe` files:**
 
 | Download | Best For | Details |
 | --- | --- | --- |
@@ -176,7 +176,7 @@ Download the latest release from **[GitHub Releases](https://github.com/Hrithikk
 
 > **Windows SmartScreen note:** Because Streamer Kit is an open-source indie app without a paid EV certificate, Windows may show *"Windows protected your PC"*. Click **More info → Run anyway**.
 
-**Linux (`linux-v0.1.*` releases):**
+**Linux — pick your distro's package format:**
 
 | Download | Best For | Install |
 | --- | --- | --- |
@@ -234,7 +234,7 @@ Registered via native Windows hotkeys (on Linux: X11 only) so they work reliably
 - **Real-Time Mic DSP:** 48 kHz `DeepFilterNet3` (`tract`) + `RNNoise` Lite + `Hush Vani`, lookahead hysteresis expander/gate, 10-band biquad EQ, split-band `dbx-902` de-esser, BS.1770 LUFS auto-leveler, and hardware endpoint volume guard — driven by WASAPI on Windows and by direct 48 kHz F32 `libpulse-simple` over PipeWire/PulseAudio on Linux (same 9-stage broadcast DSP chain on both).
 - **Audio Router:** Native Windows 11 Process Loopback (`AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`), per-app `ISimpleAudioVolume` dual-mix control, hardware `IAudioEndpointVolume` IEM pad — or on Linux: `pactl` virtual sinks (`Streamer_Kit_Mic_Sink`, `Streamer_Kit_Mic`, `Streamer_Kit_Stream_Mix`), Flatpak-safe per-app discovery via `pactl list sink-inputs`, Dual-Mix VOD split via `move-sink-input`, and IEM pad via `pactl set-sink-volume`; plus an `80%` hardware mic guard via `pactl get/set-source-volume`, and a `127.0.0.1:17890` Axum WebSocket/HTTP overlay server on both platforms.
 - **Now Playing:** Windows GSMTC on Windows; native MPRIS2 D-Bus on Linux (Spotify, Firefox, Chromium, VLC, YouTube Music) — zero API keys on both.
-- **Integration:** Discord/OBS auto-detection via `/proc` on Linux; Discord Streamer Mode keybind sync via `xdotool`; Linux self-updater parses `linux-v0.1.*` releases with SHA-256 verification and atomic `.AppImage` swap or `pkexec apt-get`/`dnf` install.
+- **Integration:** Discord/OBS auto-detection via `/proc` on Linux; Discord Streamer Mode keybind sync via `xdotool`; self-updater parses unified `v0.1.*` releases (legacy `linux-v0.1.*` tags still supported) with SHA-256 verification and atomic `.AppImage` swap or `pkexec apt-get`/`dnf` install on Linux.
 - **UI:** React 18 + TypeScript + Tailwind CSS with strict CSP, origin-validated local endpoints, and a full browser preview sandbox for rapid UI testing.
 
 ---
