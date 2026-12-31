@@ -175,6 +175,10 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
     hasUnexpiredMessages;
 
   useEffect(() => {
+    setNowTick(Date.now());
+  }, [locked, isPeeking]);
+
+  useEffect(() => {
     if (!autoFadeActive) return;
     setNowTick(Date.now());
     const fadeTimer = setInterval(() => {
