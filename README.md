@@ -6,11 +6,11 @@
 
 Replace heavy multi-app stacks (SteelSeries Sonar, Elgato Wave Link, NVIDIA Broadcast, VB-Audio cables, third-party chat overlays, and music widgets) with one fast, privacy-first desktop app that stays out of your game's FPS. On Linux it needs **zero driver installs** — virtual mic & stream devices are created natively in userspace, no root, no reboot.
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows)](https://github.com/HrithikkShinde/streamer-kit-plus/releases)
-[![Linux](https://img.shields.io/badge/Linux-PipeWire%20%26%20PulseAudio-fca326?style=flat-square&logo=linux)](https://github.com/HrithikkShinde/streamer-kit-plus/releases)
+[![Platform](https://img.shields.io/badge/Windows-v0.1.*%20Releases-0078D6?style=flat-square&logo=windows)](https://github.com/HrithikkShinde/streamer-kit-plus/releases/latest)
+[![Linux](https://img.shields.io/badge/Linux-linux--v0.1.*%20Releases-fca326?style=flat-square&logo=linux)](https://github.com/HrithikkShinde/streamer-kit-plus/releases?q=linux-v)
 [![Stack](https://img.shields.io/badge/Built%20With-Rust%20%2B%20Tauri%20v2%20%2B%20React-5b6ef5?style=flat-square)](#architecture--tech-stack)
 [![RAM](https://img.shields.io/badge/Footprint-~100%20MB%20RAM-10b981?style=flat-square)](#why-streamer-kit)
-[![Latest Release](https://img.shields.io/github/v/release/HrithikkShinde/streamer-kit-plus?style=flat-square&label=Download&color=6366f1)](https://github.com/HrithikkShinde/streamer-kit-plus/releases)
+[![Latest Release](https://img.shields.io/github/v/release/HrithikkShinde/streamer-kit-plus?style=flat-square&label=All%20Releases&color=6366f1)](https://github.com/HrithikkShinde/streamer-kit-plus/releases)
 
 [Quick Start (5 Min)](#quick-start-5-minutes) · [Feature Breakdown & Use Cases](#every-feature-explained-problem--solution) · [Global Hotkeys](#global-hotkeys-anti-cheat-safe) · [Complete User Guide](docs/USER_GUIDE.md) · [Build from Source](#building-from-source-developers)
 
@@ -154,7 +154,7 @@ Most streamers end up juggling **4 to 6 background apps** just to get clean audi
 
 #### What's inside App Settings
 - **Streamer Mode & Discord Auto-Sync (`Alt+S`):** One click (or `Alt+S`) flips Streamer Mode ON, activates AI Mic + capture-hidden Ghost HUD, and triggers Discord's built-in Streamer Mode via a 15-second **Auto-Fill (3s)** keybind bridge — plus optional **Auto-enable on Meld Studio or OBS**.
-- **Built-in Updater & 2-Version Rollback:** Checks GitHub Releases, verifies official **SHA-256 checksums** automatically, shuts down audio cleanly before installing, and lets you roll back to the previous 2 releases in one click if needed. Every release ships **both Windows and Linux installers together**, and the updater auto-picks the right file for your OS — on Linux it selects your package format: `.AppImage` is replaced atomically in-place and relaunched (no password), while `.deb`/`.rpm` install via `pkexec apt-get install -y --reinstall` / `pkexec dnf install -y` (native GUI password prompt) and relaunch.
+- **Built-in Updater & 2-Version Rollback:** Checks GitHub Releases, verifies official **SHA-256 checksums** automatically, shuts down audio cleanly before installing, and lets you roll back to the previous 2 releases in one click if needed. Windows (`v0.1.*`) and Linux (`linux-v0.1.*`) publish as separate releases, and the updater auto-picks the right release and package format for your OS — on Linux `.AppImage` is replaced atomically in-place and relaunched (no password), while `.deb`/`.rpm` install via `pkexec apt-get install -y --reinstall` / `pkexec dnf install -y` (native GUI password prompt) and relaunch.
 - **System Tray & Single-Instance Startup:** Close-to-Tray, Minimize-to-Tray, Always-Hide-from-Taskbar, Start Minimized, and startup registration — clicking the shortcut again focuses the existing window instead of opening duplicates. On Linux: system tray via `libayatana-appindicator3`, Wayland-safe Close/Send-to-Tray hide (with minimize fallback), XDG autostart via `~/.config/autostart/streamer-kit.desktop` (`--autostart`), config in `~/.config/streamer-kit/`, and a `flock` single-instance lock in `$XDG_RUNTIME_DIR/streamer-kit-<uid>.lock`.
 - **Full JSON Backup & Cloud Folder Auto-Sync:** Export/restore your entire setup (AI Mic presets, Audio Router strips, Chat filters, Now Playing style, App Settings) in one `.json` file, or point it at a Google Drive / OneDrive folder to auto-save on every clean exit.
 
@@ -165,7 +165,7 @@ Most streamers end up juggling **4 to 6 background apps** just to get clean audi
 > Want a step-by-step walkthrough with OBS / Meld Studio tips and troubleshooting? Read the **[Complete User Guide](docs/USER_GUIDE.md)**.
 
 ### Step 1 — Download & Install
-Download the latest release from **[GitHub Releases](https://github.com/HrithikkShinde/streamer-kit-plus/releases)**. Each release ships **both Windows and Linux installers in one place** — pick the file for your OS below (the in-app updater selects the right one for you automatically).
+Download from **[All GitHub Releases](https://github.com/HrithikkShinde/streamer-kit-plus/releases)** — Windows (`v0.1.*`) and Linux (`linux-v0.1.*`) are published as **separate releases** (**[Windows Releases](https://github.com/HrithikkShinde/streamer-kit-plus/releases/latest)** · **[Linux Releases](https://github.com/HrithikkShinde/streamer-kit-plus/releases?q=linux-v)**), and the in-app updater selects the right one for your OS automatically.
 
 **Windows — two `.exe` files:**
 

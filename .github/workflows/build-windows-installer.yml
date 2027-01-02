@@ -103,11 +103,16 @@ jobs:
           tag_name: v0.1.${{ github.run_number }}
           name: "Streamer Kit v0.1.${{ github.run_number }} (Windows)"
           generate_release_notes: true
-          make_latest: true
+          make_latest: "true"
           body: |
             ### Windows Downloads
             - **Installer:** `StreamerKit-Setup-0.1.${{ github.run_number }}.exe`
             - **Portable App:** `StreamerKit.exe`
+
+            ### Looking for Linux? (`.AppImage`, `.deb`, `.rpm`)
+            Linux releases are published separately (`linux-v0.1.*`) so Windows and Linux packages stay independent:
+            - **All Linux Releases (`linux-v0.1.*`):** https://github.com/${{ github.repository }}/releases?q=linux-v
+            - **All Windows & Linux Releases:** https://github.com/${{ github.repository }}/releases
           files: |
             installer/output/StreamerKit-Setup-*.exe
             StreamerKit.exe

@@ -76,6 +76,8 @@ jobs:
 
       - name: Build Linux packages
         env:
+          NO_STRIP: "true"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
           STREAMER_KIT_APP_VERSION: 0.1.${{ github.run_number }}
           STREAMER_KIT_BUILD_TAG: linux-v0.1.${{ github.run_number }}
           STREAMER_KIT_REPO_SLUG: ${{ github.repository }}
@@ -99,12 +101,17 @@ jobs:
           tag_name: linux-v0.1.${{ github.run_number }}
           name: "Streamer Kit linux-v0.1.${{ github.run_number }} (Linux)"
           generate_release_notes: true
-          make_latest: false
+          make_latest: "false"
           body: |
             ### Linux Downloads (Universal PipeWire & PulseAudio)
             - **AppImage (Arch, SteamOS, Fedora, Ubuntu, PikaOS, Mint):** `*.AppImage` — `chmod +x` and run
             - **Debian / Ubuntu / PikaOS / Pop!_OS / Mint:** `*.deb`
             - **Fedora / Bazzite / Nobara / openSUSE:** `*.rpm`
+
+            ### Looking for Windows?
+            Windows releases are published separately so Windows and Linux packages stay independent:
+            - **Latest Windows Release (`v0.1.*`):** https://github.com/${{ github.repository }}/releases/latest
+            - **All Windows & Linux Releases:** https://github.com/${{ github.repository }}/releases
           files: |
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/appimage/*.AppImage
