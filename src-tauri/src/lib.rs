@@ -111,7 +111,10 @@ fn should_repaint_linux_chat_overlay(caller_label: &str, overlay_visible: bool) 
 #[cfg(target_os = "linux")]
 fn configure_linux_chat_overlay_transparency(win: &tauri::WebviewWindow) {
     use gtk::prelude::WidgetExt;
-    use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
+    use webkit2gtk::{
+        prelude::{SettingsExt, WebViewExt},
+        HardwareAccelerationPolicy,
+    };
 
     if let Ok(gtk_win) = win.gtk_window() {
         gtk_win.set_app_paintable(true);
