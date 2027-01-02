@@ -21,7 +21,7 @@ Welcome to **Streamer Kit**! This guide walks you step-by-step through installin
 ## 1. Installation & First Launch
 
 ### Choosing the Right Download
-Every release on the **[Releases page](https://github.com/HrithikkShinde/streamer-kit-plus/releases)** ships **both Windows and Linux installers together**, so you can see both platforms in one place. Your in-app updater auto-selects the file matching your OS.
+Windows and Linux ship as **separate releases** on the **[Releases page](https://github.com/HrithikkShinde/streamer-kit-plus/releases)** (`v0.1.*` for Windows and `linux-v0.1.*` for Linux). Your in-app updater automatically picks the latest release matching your OS.
 
 **Windows — two `.exe` files:**
 - **`StreamerKit-Setup-x.x.x.exe` (Recommended):** Standard Windows installer. Creates Start Menu/Desktop shortcuts, supports one-click in-app updates and rollback, and cleanly replaces previous versions.
@@ -265,4 +265,4 @@ Global hotkeys are registered natively on Windows and X11; **Wayland's security 
 - The keybind auto-fill on Linux types the combo with **`xdotool`** — install it first: **`sudo apt install xdotool`** (or your distro's equivalent).
 
 ### Linux: which release do I download?
-- Every release on GitHub Releases ships **both Windows and Linux installers together** (Windows `StreamerKit-Setup-*.exe`; Linux `.AppImage`, `.deb`, `.rpm`). The in-app updater auto-selects the file matching your OS.
+- Windows (`v0.1.*`) and Linux (`linux-v0.1.*`) are published as separate releases on GitHub Releases (Linux ships `.AppImage`, `.deb`, and `.rpm`). The in-app updater automatically filters for your OS and package format.
