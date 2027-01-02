@@ -110,13 +110,8 @@ fn should_repaint_linux_chat_overlay(caller_label: &str, overlay_visible: bool) 
 ///   before new chat rows paint (fixes 2x/3x overlapping text ghosting on KDE/Wayland).
 #[cfg(target_os = "linux")]
 fn configure_linux_chat_overlay_transparency(win: &tauri::WebviewWindow) {
-    use gtk::prelude::WidgetExt;
-    use webkit2gtk::{
-        prelude::{SettingsExt, WebViewExt},
-        HardwareAccelerationPolicy,
-    };
-
     if let Ok(gtk_win) = win.gtk_window() {
+        use gtk::prelude::WidgetExt;
         gtk_win.set_app_paintable(true);
         gtk_win.connect_draw(|_, cr| {
             if cr.save().is_ok() {
@@ -130,19 +125,25 @@ fn configure_linux_chat_overlay_transparency(win: &tauri::WebviewWindow) {
 
     let _ = win.with_webview(|webview| {
         let wv = webview.inner();
-        wv.set_background_color(&gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
-        if let Some(settings) = wv.settings() {
-            settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
-        }
-        wv.set_app_paintable(true);
-        wv.connect_draw(|_, cr| {
-            if cr.save().is_ok() {
-                cr.set_operator(gtk::cairo::Operator::Clear);
-                let _ = cr.paint();
-                let _ = cr.restore();
+        {
+            use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
+            wv.set_background_color(&gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
+            if let Some(settings) = wv.settings() {
+                settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
             }
-            gtk::glib::Propagation::Proceed
-        });
+        }
+        {
+            use gtk::prelude::WidgetExt;
+            wv.set_app_paintable(true);
+            wv.connect_draw(|_, cr| {
+                if cr.save().is_ok() {
+                    cr.set_operator(gtk::cairo::Operator::Clear);
+                    let _ = cr.paint();
+                    let _ = cr.restore();
+                }
+                gtk::glib::Propagation::Proceed
+            });
+        }
     });
 }
 
