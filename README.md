@@ -6,11 +6,11 @@
 
 Replace heavy multi-app stacks (SteelSeries Sonar, Elgato Wave Link, NVIDIA Broadcast, VB-Audio cables, third-party chat overlays, and music widgets) with one fast, privacy-first desktop app that stays out of your game's FPS. On Linux it needs **zero driver installs** — virtual mic & stream devices are created natively in userspace, no root, no reboot.
 
-[![Platform](https://img.shields.io/badge/Windows-v0.1.*%20Releases-0078D6?style=flat-square&logo=windows)](https://github.com/HrithikkShinde/streamer-kit-plus/releases/latest)
-[![Linux](https://img.shields.io/badge/Linux-linux--v0.1.*%20Releases-fca326?style=flat-square&logo=linux)](https://github.com/HrithikkShinde/streamer-kit-plus/releases?q=linux-v)
+[![Platform](https://img.shields.io/badge/Windows-Latest%20Release-0078D6?style=flat-square&logo=windows)](https://github.com/HrithikkShinde/Streamer-KIt-Plus/releases/latest)
+[![Linux](https://img.shields.io/badge/Linux-Latest%20Release-fca326?style=flat-square&logo=linux)](https://github.com/HrithikkShinde/Streamer-KIt-Plus/releases/tag/linux-latest)
 [![Stack](https://img.shields.io/badge/Built%20With-Rust%20%2B%20Tauri%20v2%20%2B%20React-5b6ef5?style=flat-square)](#architecture--tech-stack)
 [![RAM](https://img.shields.io/badge/Footprint-~100%20MB%20RAM-10b981?style=flat-square)](#why-streamer-kit)
-[![Latest Release](https://img.shields.io/github/v/release/HrithikkShinde/streamer-kit-plus?style=flat-square&label=All%20Releases&color=6366f1)](https://github.com/HrithikkShinde/streamer-kit-plus/releases)
+[![All Releases](https://img.shields.io/github/v/release/HrithikkShinde/Streamer-KIt-Plus?style=flat-square&label=All%20Releases&color=6366f1)](https://github.com/HrithikkShinde/Streamer-KIt-Plus/releases)
 
 [Quick Start (5 Min)](#quick-start-5-minutes) · [Feature Breakdown & Use Cases](#every-feature-explained-problem--solution) · [Global Hotkeys](#global-hotkeys-anti-cheat-safe) · [Complete User Guide](docs/USER_GUIDE.md) · [Build from Source](#building-from-source-developers)
 
@@ -165,7 +165,10 @@ Most streamers end up juggling **4 to 6 background apps** just to get clean audi
 > Want a step-by-step walkthrough with OBS / Meld Studio tips and troubleshooting? Read the **[Complete User Guide](docs/USER_GUIDE.md)**.
 
 ### Step 1 — Download & Install
-Download from **[All GitHub Releases](https://github.com/HrithikkShinde/streamer-kit-plus/releases)** — Windows (`v0.1.*`) and Linux (`linux-v0.1.*`) are published as **separate releases** (**[Windows Releases](https://github.com/HrithikkShinde/streamer-kit-plus/releases/latest)** · **[Linux Releases](https://github.com/HrithikkShinde/streamer-kit-plus/releases?q=linux-v)**), and the in-app updater selects the right one for your OS automatically.
+Download directly for your platform — Windows (`v0.1.*`) and Linux (`linux-v0.1.*`) are published as **separate releases**, and the in-app updater picks the right version for your OS automatically:
+- **[Latest Windows Release](https://github.com/HrithikkShinde/Streamer-KIt-Plus/releases/latest)**
+- **[Latest Linux Release](https://github.com/HrithikkShinde/Streamer-KIt-Plus/releases/tag/linux-latest)**
+- **[All Windows & Linux Releases](https://github.com/HrithikkShinde/Streamer-KIt-Plus/releases)**
 
 **Windows — two `.exe` files:**
 

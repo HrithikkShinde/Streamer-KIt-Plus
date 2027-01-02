@@ -221,6 +221,34 @@ describe("WebSandboxRuntime IPC hardening", () => {
           ],
         },
         {
+          tag_name: "linux-latest",
+          published_at: "2026-12-02T00:00:00Z",
+          draft: false,
+          assets: [
+            {
+              name: "StreamerKit-Setup-0.1.0.exe",
+              browser_download_url:
+                "https://github.com/HrithikkShinde/Streamer-KIt-Plus/releases/download/linux-latest/StreamerKit-Setup-0.1.0.exe",
+              size: 25_000_000,
+              digest: `sha256:${validHash}`,
+            },
+          ],
+        },
+        {
+          tag_name: "windows-latest",
+          published_at: "2026-12-02T00:00:00Z",
+          draft: false,
+          assets: [
+            {
+              name: "StreamerKit-Setup-0.1.0.exe",
+              browser_download_url:
+                "https://github.com/HrithikkShinde/Streamer-KIt-Plus/releases/download/windows-latest/StreamerKit-Setup-0.1.0.exe",
+              size: 25_000_000,
+              digest: `sha256:${validHash}`,
+            },
+          ],
+        },
+        {
           tag_name: "v0.1.0-build.11",
           published_at: "2026-11-30T00:00:00Z",
           draft: false,
@@ -228,7 +256,7 @@ describe("WebSandboxRuntime IPC hardening", () => {
             {
               name: "StreamerKit-Setup-0.1.0.exe",
               browser_download_url:
-                "https://github.com/HrithikkShinde/streamer-kit-plus/releases/download/v0.1.0-build.11/StreamerKit-Setup-0.1.0.exe",
+                "https://github.com/HrithikkShinde/Streamer-KIt-Plus/releases/download/v0.1.0-build.11/StreamerKit-Setup-0.1.0.exe",
               size: 24_000_000,
               digest: "sha256:not-a-valid-hash",
             },
@@ -243,6 +271,8 @@ describe("WebSandboxRuntime IPC hardening", () => {
     expect(res.releases).toHaveLength(2);
     expect(res.releases[0].asset_sha256).toBe(validHash);
     expect(res.releases[1].asset_sha256).toBeNull();
+    expect(res.releases.map((r) => r.tag_name)).not.toContain("linux-latest");
+    expect(res.releases.map((r) => r.tag_name)).not.toContain("windows-latest");
   });
 });
 

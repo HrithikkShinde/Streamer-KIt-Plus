@@ -21,7 +21,12 @@ Welcome to **Streamer Kit**! This guide walks you step-by-step through installin
 ## 1. Installation & First Launch
 
 ### Choosing the Right Download
-Windows and Linux ship as **separate releases** on the **[Releases page](https://github.com/HrithikkShinde/streamer-kit-plus/releases)** (`v0.1.*` for Windows and `linux-v0.1.*` for Linux). Your in-app updater automatically picks the latest release matching your OS.
+Windows (`v0.1.*`) and Linux (`linux-v0.1.*`) ship as **separate releases**:
+- **[Latest Windows Release](https://github.com/HrithikkShinde/Streamer-KIt-Plus/releases/latest)**
+- **[Latest Linux Release](https://github.com/HrithikkShinde/Streamer-KIt-Plus/releases/tag/linux-latest)**
+- **[All Releases (Windows & Linux)](https://github.com/HrithikkShinde/Streamer-KIt-Plus/releases)**
+
+Your in-app updater automatically checks and installs the latest versioned release matching your OS.
 
 **Windows — two `.exe` files:**
 - **`StreamerKit-Setup-x.x.x.exe` (Recommended):** Standard Windows installer. Creates Start Menu/Desktop shortcuts, supports one-click in-app updates and rollback, and cleanly replaces previous versions.

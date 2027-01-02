@@ -110,9 +110,9 @@ jobs:
             - **Portable App:** `StreamerKit.exe`
 
             ### Looking for Linux? (`.AppImage`, `.deb`, `.rpm`)
-            Linux releases are published separately (`linux-v0.1.*`) so Windows and Linux packages stay independent:
-            - **All Linux Releases (`linux-v0.1.*`):** https://github.com/${{ github.repository }}/releases?q=linux-v
-            - **All Windows & Linux Releases:** https://github.com/${{ github.repository }}/releases
+            Linux packages are published as a separate release so Windows and Linux stay independent:
+            - **Latest Linux Release:** https://github.com/${{ github.repository }}/releases/tag/linux-latest
+            - **All Releases (Windows & Linux):** https://github.com/${{ github.repository }}/releases
           files: |
             installer/output/StreamerKit-Setup-*.exe
             StreamerKit.exe

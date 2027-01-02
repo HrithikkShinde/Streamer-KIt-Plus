@@ -2,9 +2,10 @@ use crate::sha256::Sha256Hasher;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-pub const DEFAULT_REPO_SLUG: &str = "HrithikkShinde/streamer-kit-plus";
+pub const DEFAULT_REPO_SLUG: &str = "HrithikkShinde/Streamer-KIt-Plus";
 const MIN_INSTALLER_BYTES: u64 = 1_000_000;
 const MAX_INSTALLER_BYTES: u64 = 250 * 1024 * 1024;
 
@@ -349,6 +350,13 @@ fn is_valid_release_tag(tag: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+pub fn is_rolling_release_tag(tag: &str) -> bool {
+    let t = tag.trim();
+    t.eq_ignore_ascii_case("latest-build")
+        || t.eq_ignore_ascii_case("linux-latest")
+        || t.eq_ignore_ascii_case("windows-latest")
+}
+
 fn resolve_effective_expected_sha256(
     provided: Option<String>,
     published: Option<String>,
@@ -458,6 +466,40 @@ fn prune_stale_installers(update_dir: &std::path::Path) {
     }
 }
 
+struct CachedReleases {
+    etag: Option<String>,
+    result: UpdateCheckResult,
+}
+
+static RELEASES_CACHE: OnceLock<Mutex<Option<CachedReleases>>> = OnceLock::new();
+
+fn releases_cache() -> &'static Mutex<Option<CachedReleases>> {
+    RELEASES_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn format_github_http_error(
+    status_code: u16,
+    status_display: &str,
+    rate_remaining: Option<u64>,
+    rate_reset_unix: Option<i64>,
+    now_unix: i64,
+) -> String {
+    let is_rate_limited =
+        status_code == 429 || (status_code == 403 && rate_remaining == Some(0));
+    if is_rate_limited {
+        if let Some(reset) = rate_reset_unix {
+            let wait_secs = (reset - now_unix).max(0);
+            let wait_mins = ((wait_secs + 59) / 60).max(1);
+            return format!(
+                "GitHub API rate limit reached (60 checks/hr per IP). Try again in ~{wait_mins} min, or open GitHub Releases directly."
+            );
+        }
+        return "GitHub API rate limit reached (60 checks/hr per IP). Try again later, or open GitHub Releases directly."
+            .to_string();
+    }
+    format!("GitHub Releases returned HTTP {status_display}")
+}
+
 pub async fn check_github_releases() -> Result<UpdateCheckResult, String> {
     let current = current_version_info();
     let client = reqwest::Client::builder()
@@ -467,16 +509,57 @@ pub async fn check_github_releases() -> Result<UpdateCheckResult, String> {
         .build()
         .map_err(|e| format!("Failed to initialize update HTTP client: {e}"))?;
 
-    let resp = client
+    let cached_etag = {
+        let guard = releases_cache().lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().and_then(|c| c.etag.clone())
+    };
+
+    let mut req = client
         .get(releases_api_url())
-        .header("Accept", "application/vnd.github+json")
+        .header("Accept", "application/vnd.github+json");
+    if let Some(etag) = cached_etag.as_deref() {
+        req = req.header("If-None-Match", etag);
+    }
+
+    let resp = req
         .send()
         .await
         .map_err(|e| format!("Could not reach GitHub Releases: {e}"))?;
 
-    if !resp.status().is_success() {
-        return Err(format!("GitHub Releases returned HTTP {}", resp.status()));
+    if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
+        let mut guard = releases_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = guard.as_mut() {
+            cached.result.checked_at = Utc::now().to_rfc3339();
+            return Ok(cached.result.clone());
+        }
     }
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let remaining = resp
+            .headers()
+            .get("x-ratelimit-remaining")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let reset_unix = resp
+            .headers()
+            .get("x-ratelimit-reset")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<i64>().ok());
+        return Err(format_github_http_error(
+            status.as_u16(),
+            &status.to_string(),
+            remaining,
+            reset_unix,
+            Utc::now().timestamp(),
+        ));
+    }
+
+    let response_etag = resp
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
 
     let raw_releases: Vec<GitHubRelease> = resp
         .json()
@@ -488,8 +571,8 @@ pub async fn check_github_releases() -> Result<UpdateCheckResult, String> {
         if rel.draft {
             continue;
         }
-        // Skip legacy rolling tag ("latest-build") so only real versioned builds appear in update/rollback history
-        if rel.tag_name.trim().eq_ignore_ascii_case("latest-build") {
+        // Skip rolling alias tags ("latest-build", "linux-latest", "windows-latest") so only versioned builds appear in update/rollback history
+        if is_rolling_release_tag(&rel.tag_name) {
             continue;
         }
         let trusted_assets: Vec<&GitHubAsset> = rel
@@ -545,13 +628,23 @@ pub async fn check_github_releases() -> Result<UpdateCheckResult, String> {
     let latest = releases.first().cloned();
     let update_available = latest.as_ref().map(|r| r.is_newer).unwrap_or(false);
 
-    Ok(UpdateCheckResult {
+    let result = UpdateCheckResult {
         current,
         update_available,
         latest,
         releases,
         checked_at: Utc::now().to_rfc3339(),
-    })
+    };
+
+    {
+        let mut guard = releases_cache().lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(CachedReleases {
+            etag: response_etag,
+            result: result.clone(),
+        });
+    }
+
+    Ok(result)
 }
 
 static UPDATE_IN_FLIGHT: std::sync::atomic::AtomicBool =
@@ -1174,5 +1267,28 @@ mod tests {
         assert!(!is_trusted_redirect_host("evil.example"));
         assert!(!is_trusted_redirect_host("127.0.0.1"));
         assert!(!is_trusted_redirect_host(""));
+    }
+
+    #[test]
+    fn formats_github_rate_limit_and_http_errors() {
+        let rate_msg = format_github_http_error(403, "403 Forbidden", Some(0), Some(1_000 + 620), 1_000);
+        assert!(rate_msg.contains("rate limit"));
+        assert!(rate_msg.contains("~11 min"));
+
+        let rate_429 = format_github_http_error(429, "429 Too Many Requests", None, None, 1_000);
+        assert!(rate_429.contains("rate limit"));
+
+        let plain_403 = format_github_http_error(403, "403 Forbidden", Some(42), None, 1_000);
+        assert_eq!(plain_403, "GitHub Releases returned HTTP 403 Forbidden");
+
+        let plain_500 = format_github_http_error(500, "500 Internal Server Error", None, None, 1_000);
+        assert_eq!(plain_500, "GitHub Releases returned HTTP 500 Internal Server Error");
+
+        assert!(is_rolling_release_tag("latest-build"));
+        assert!(is_rolling_release_tag("linux-latest"));
+        assert!(is_rolling_release_tag("LINUX-LATEST"));
+        assert!(is_rolling_release_tag("windows-latest"));
+        assert!(!is_rolling_release_tag("linux-v0.1.14"));
+        assert!(!is_rolling_release_tag("v0.1.55"));
     }
 }

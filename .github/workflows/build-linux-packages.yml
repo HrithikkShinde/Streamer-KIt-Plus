@@ -108,10 +108,50 @@ jobs:
             - **Debian / Ubuntu / PikaOS / Pop!_OS / Mint:** `*.deb`
             - **Fedora / Bazzite / Nobara / openSUSE:** `*.rpm`
 
-            ### Looking for Windows?
-            Windows releases are published separately so Windows and Linux packages stay independent:
-            - **Latest Windows Release (`v0.1.*`):** https://github.com/${{ github.repository }}/releases/latest
-            - **All Windows & Linux Releases:** https://github.com/${{ github.repository }}/releases
+            ### Quick Links
+            - **Permanent Latest Linux Link:** https://github.com/${{ github.repository }}/releases/tag/linux-latest
+            - **Latest Windows Release:** https://github.com/${{ github.repository }}/releases/latest
+            - **All Releases (Windows & Linux):** https://github.com/${{ github.repository }}/releases
+          files: |
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/rpm/*.rpm
+
+      - name: Update rolling linux-latest tag and prune stale assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -f linux-latest "$GITHUB_SHA"
+          git push -f origin linux-latest
+
+          if gh release view linux-latest >/dev/null 2>&1; then
+            mapfile -t old_assets < <(gh release view linux-latest --json assets --jq '.assets[].name')
+            for asset in "${old_assets[@]}"; do
+              if [ -n "$asset" ]; then
+                gh release delete-asset linux-latest "$asset" --yes || true
+              fi
+            done
+          fi
+
+      - name: Publish Rolling Linux Latest Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: linux-latest
+          name: "Streamer Kit Latest (Linux — v0.1.${{ github.run_number }})"
+          generate_release_notes: false
+          make_latest: "false"
+          body: |
+            ### Latest Linux Downloads — v0.1.${{ github.run_number }} (Universal PipeWire & PulseAudio)
+            - **AppImage (Arch, SteamOS, Fedora, Ubuntu, PikaOS, Mint):** `*.AppImage` — `chmod +x` and run
+            - **Debian / Ubuntu / PikaOS / Pop!_OS / Mint:** `*.deb`
+            - **Fedora / Bazzite / Nobara / openSUSE:** `*.rpm`
+
+            ### Quick Links
+            - **Pinned Versioned Release & Changelog:** https://github.com/${{ github.repository }}/releases/tag/linux-v0.1.${{ github.run_number }}
+            - **Latest Windows Release:** https://github.com/${{ github.repository }}/releases/latest
+            - **All Releases (Windows & Linux):** https://github.com/${{ github.repository }}/releases
           files: |
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/appimage/*.AppImage

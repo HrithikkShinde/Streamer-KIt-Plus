@@ -101,17 +101,55 @@ fn should_repaint_linux_chat_overlay(caller_label: &str, overlay_visible: bool) 
     overlay_visible && matches!(caller_label, "chat-overlay" | "main")
 }
 
+/// Default Linux WebKitGTK / NVIDIA Wayland environment overrides applied BEFORE
+/// GTK or WebKit initializes so transparent overlay windows never retain stale
+/// DMA-BUF or accelerated compositing frames (`tauri#12800` / `tauri#14924`).
+#[cfg(any(target_os = "linux", test))]
+const LINUX_WEBKIT_ENV_DEFAULTS: [(&str, &str); 3] = [
+    ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
+    ("WEBKIT_DISABLE_COMPOSITING_MODE", "1"),
+    ("__NV_DISABLE_EXPLICIT_SYNC", "1"),
+];
+
+/// Pure helper returning only those Linux WebKit startup env defaults that are not
+/// already explicitly supplied by the user's environment.
+#[cfg(any(target_os = "linux", test))]
+fn select_missing_linux_webkit_env_defaults<'a, F>(is_set: F) -> Vec<(&'a str, &'a str)>
+where
+    F: Fn(&str) -> bool,
+{
+    LINUX_WEBKIT_ENV_DEFAULTS
+        .iter()
+        .copied()
+        .filter(|(k, _)| !is_set(k))
+        .collect()
+}
+
+/// Applies safe Linux WebKitGTK rendering defaults before Tauri/GTK starts,
+/// preserving any explicit overrides already set in the process environment.
+#[cfg(target_os = "linux")]
+pub fn apply_linux_webkit_env_defaults() {
+    for (key, value) in select_missing_linux_webkit_env_defaults(|k| std::env::var_os(k).is_some())
+    {
+        std::env::set_var(key, value);
+    }
+}
+
 /// Linux GTK3/WebKitGTK transparent overlay hardening:
-/// - Disables accelerated compositing ONLY on `chat-overlay` so WebKitGTK paints via its
-///   clean software backing store instead of stale Wayland/SHM tile caches (while leaving
-///   `main` and `volume-mixer` fully accelerated).
-/// - Attaches `CAIRO_OPERATOR_CLEAR` pre-draw hooks on both the `GtkApplicationWindow` and
-///   `WebKitWebView` so every frame wipes previous transparent pixels to `rgba(0,0,0,0)`
-///   before new chat rows paint (fixes 2x/3x overlapping text ghosting on KDE/Wayland).
+/// - Explicitly binds the screen's RGBA visual on `GtkApplicationWindow` so alpha `0.0`
+///   clears cleanly under KDE/Wayland compositors.
+/// - Disables accelerated compositing on `chat-overlay` and attaches `CAIRO_OPERATOR_CLEAR`
+///   pre-draw hooks on both the `GtkApplicationWindow` and `WebKitWebView` so every frame
+///   wipes previous transparent pixels to `rgba(0,0,0,0)` before new chat rows paint.
 #[cfg(target_os = "linux")]
 fn configure_linux_chat_overlay_transparency(win: &tauri::WebviewWindow) {
     if let Ok(gtk_win) = win.gtk_window() {
         use gtk::prelude::WidgetExt;
+        if let Some(screen) = gtk_win.screen() {
+            if let Some(visual) = screen.rgba_visual() {
+                gtk_win.set_visual(Some(&visual));
+            }
+        }
         gtk_win.set_app_paintable(true);
         gtk_win.connect_draw(|_, cr| {
             if cr.save().is_ok() {
@@ -147,21 +185,38 @@ fn configure_linux_chat_overlay_transparency(win: &tauri::WebviewWindow) {
     });
 }
 
-/// Queues a full-window GTK3 redraw on `chat-overlay` (guarded by visibility) so partial
-/// damage regions can never leave stale text or emote ghosts behind.
+/// Forces a full-surface backing-store invalidation and GTK3 redraw on `chat-overlay`
+/// (strictly guarded by visibility) so WebKitGTK/GDK cannot retain stale text or emote
+/// pixels from previous transparent frames.
 #[cfg(target_os = "linux")]
 fn queue_chat_overlay_redraw_linux(win: &tauri::WebviewWindow) {
-    use gtk::prelude::WidgetExt;
-
     if !win.is_visible().unwrap_or(false) {
         return;
     }
+    let _ = win.with_webview(|webview| {
+        let wv = webview.inner();
+        {
+            use webkit2gtk::WebViewExt;
+            // Nudge WebKit's cached RGBA so it marks the entire transparent backing
+            // store dirty instead of early-returning on unchanged `rgba(0,0,0,0)`.
+            wv.set_background_color(&gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 0.004));
+            wv.set_background_color(&gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
+        }
+        {
+            use gtk::prelude::WidgetExt;
+            if let Some(gdk_win) = wv.window() {
+                gdk_win.invalidate_rect(None, true);
+            }
+            wv.queue_draw();
+        }
+    });
     if let Ok(gtk_win) = win.gtk_window() {
+        use gtk::prelude::WidgetExt;
+        if let Some(gdk_win) = gtk_win.window() {
+            gdk_win.invalidate_rect(None, true);
+        }
         gtk_win.queue_draw();
     }
-    let _ = win.with_webview(|webview| {
-        webview.inner().queue_draw();
-    });
 }
 
 #[cfg(target_os = "linux")]
@@ -2828,9 +2883,7 @@ pub fn run() {
         std::env::set_var("PULSE_PROP", "node.dont-move=true");
     }
     #[cfg(target_os = "linux")]
-    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-    }
+    apply_linux_webkit_env_defaults();
     #[cfg(windows)]
     let Some(single_instance_guard) = acquire_single_instance_or_focus_existing() else {
         return;
@@ -4297,5 +4350,32 @@ mod tests {
         assert_eq!(linux_portal_session_handle(0, &blank), None);
         // No handle key at all: rejected.
         assert_eq!(linux_portal_session_handle(0, &PropMap::new()), None);
+    }
+
+    #[test]
+    fn linux_webkit_env_defaults_preserve_explicit_user_overrides() {
+        let all_missing = select_missing_linux_webkit_env_defaults(|_| false);
+        assert_eq!(
+            all_missing,
+            vec![
+                ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
+                ("WEBKIT_DISABLE_COMPOSITING_MODE", "1"),
+                ("__NV_DISABLE_EXPLICIT_SYNC", "1"),
+            ]
+        );
+
+        let partial = select_missing_linux_webkit_env_defaults(|k| {
+            k == "WEBKIT_DISABLE_COMPOSITING_MODE"
+        });
+        assert_eq!(
+            partial,
+            vec![
+                ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
+                ("__NV_DISABLE_EXPLICIT_SYNC", "1"),
+            ]
+        );
+
+        let all_present = select_missing_linux_webkit_env_defaults(|_| true);
+        assert!(all_present.is_empty());
     }
 }

@@ -2077,14 +2077,14 @@ class WebSandboxRuntime {
           current_version: "0.1.0",
           current_build_tag: "v0.1.0-web-preview",
           current_build_number: null,
-          repo_slug: "HrithikkShinde/streamer-kit-plus",
+          repo_slug: "HrithikkShinde/Streamer-KIt-Plus",
         };
         return info as T;
       }
 
       case "check_for_updates": {
         const resp = await fetch(
-          "https://api.github.com/repos/HrithikkShinde/streamer-kit-plus/releases?per_page=15",
+          "https://api.github.com/repos/HrithikkShinde/Streamer-KIt-Plus/releases?per_page=15",
           { headers: { Accept: "application/vnd.github+json" } }
         );
         if (!resp.ok) {
@@ -2106,7 +2106,14 @@ class WebSandboxRuntime {
         const parsed: ReleaseEntry[] = [];
         for (const r of raw) {
           if (r.draft) continue;
-          if (r.tag_name.trim().toLowerCase() === "latest-build") continue;
+          const normalizedTag = r.tag_name.trim().toLowerCase();
+          if (
+            normalizedTag === "latest-build" ||
+            normalizedTag === "linux-latest" ||
+            normalizedTag === "windows-latest"
+          ) {
+            continue;
+          }
           const asset = (r.assets ?? []).find(
             (as) =>
               /^streamerkit-setup-.*\.exe$/i.test(as.name) &&
@@ -2160,7 +2167,7 @@ class WebSandboxRuntime {
           current_version: "0.1.0",
           current_build_tag: "v0.1.0 (Web Preview)",
           current_build_number: null,
-          repo_slug: "HrithikkShinde/streamer-kit-plus",
+          repo_slug: "HrithikkShinde/Streamer-KIt-Plus",
         };
         const result: UpdateCheckResult = {
           current,

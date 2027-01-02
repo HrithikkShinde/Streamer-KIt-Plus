@@ -34,15 +34,26 @@ import type {
 } from "../types";
 
 const MAX_ROLLBACK_VERSIONS = 2;
-const DEFAULT_REPO_SLUG = "HrithikkShinde/streamer-kit-plus";
+const UPDATE_CHECK_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_REPO_SLUG = "HrithikkShinde/Streamer-KIt-Plus";
 const IS_LINUX =
   typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent);
 
+function isRollingReleaseTag(tag: string): boolean {
+  const normalized = tag.trim().toLowerCase();
+  return (
+    normalized === "latest-build" ||
+    normalized === "linux-latest" ||
+    normalized === "windows-latest"
+  );
+}
+
 let settingsCache: AppGlobalSettings | null = null;
 let hwMicCache: HwMicStatus | null = null;
+let updateCheckCache: { result: UpdateCheckResult; fetchedAt: number } | null = null;
 
 function formatVersionLabel(tag: string, rawName?: string, buildNumber?: number | null): string {
-  const trimmedTag = tag.trim();
+  const trimmedTag = tag.trim().replace(/^linux-/i, "");
   const semver = trimmedTag.match(/^v?(\d+\.\d+(?:\.\d+)?)/i);
   const buildFromTag = trimmedTag.match(/build[.-](\d+)/i);
   const resolvedBuild = buildNumber ?? (buildFromTag ? Number(buildFromTag[1]) : null);
@@ -147,7 +158,9 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
   const [hwMic, setHwMic] = useState<HwMicStatus | null>(hwMicCache);
   const [savedBanner, setSavedBanner] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(
+    () => updateCheckCache?.result ?? null
+  );
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [installingTag, setInstallingTag] = useState<string | null>(null);
   const [confirmRollbackTag, setConfirmRollbackTag] = useState<string | null>(null);
@@ -182,6 +195,7 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
     setUpdateStatusMsg(null);
     try {
       const res = await invoke<UpdateCheckResult>("check_for_updates");
+      updateCheckCache = { result: res, fetchedAt: Date.now() };
       setUpdateResult(res);
       onUpdateAvailableRef.current?.(
         res.update_available && res.latest ? res.latest.tag_name : null
@@ -310,22 +324,30 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
       if (!cancelled) setErrorBanner(`Failed to load settings: ${String(e)}`);
     });
     loadHw();
-    setCheckingUpdates(true);
-    invoke<UpdateCheckResult>("check_for_updates")
-      .then((res) => {
-        if (!cancelled) {
-          setUpdateResult(res);
-          onUpdateAvailableRef.current?.(
-            res.update_available && res.latest ? res.latest.tag_name : null
-          );
-        }
-      })
-      .catch((e) => {
-        if (!cancelled) setUpdateStatusMsg({ ok: false, text: String(e) });
-      })
-      .finally(() => {
-        if (!cancelled) setCheckingUpdates(false);
-      });
+    const hasFreshUpdateCache =
+      updateCheckCache !== null &&
+      Date.now() - updateCheckCache.fetchedAt < UPDATE_CHECK_TTL_MS;
+    if (hasFreshUpdateCache && updateCheckCache) {
+      setUpdateResult(updateCheckCache.result);
+    } else {
+      setCheckingUpdates(true);
+      invoke<UpdateCheckResult>("check_for_updates")
+        .then((res) => {
+          updateCheckCache = { result: res, fetchedAt: Date.now() };
+          if (!cancelled) {
+            setUpdateResult(res);
+            onUpdateAvailableRef.current?.(
+              res.update_available && res.latest ? res.latest.tag_name : null
+            );
+          }
+        })
+        .catch((e) => {
+          if (!cancelled) setUpdateStatusMsg({ ok: false, text: String(e) });
+        })
+        .finally(() => {
+          if (!cancelled) setCheckingUpdates(false);
+        });
+    }
     const id = setInterval(() => {
       if (hwInFlight || cancelled || (typeof document !== "undefined" && document.hidden)) return;
       hwInFlight = true;
@@ -574,6 +596,9 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
 
   const repoSlug = updateResult?.current.repo_slug || DEFAULT_REPO_SLUG;
   const allReleasesUrl = `https://github.com/${repoSlug}/releases`;
+  const platformReleasesUrl = IS_LINUX
+    ? `https://github.com/${repoSlug}/releases/tag/linux-latest`
+    : `https://github.com/${repoSlug}/releases/latest`;
   const currentLabel = updateResult
     ? formatVersionLabel(
         updateResult.current.current_build_tag,
@@ -584,7 +609,7 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
   const latestUpdate =
     updateResult?.update_available && updateResult.latest ? updateResult.latest : null;
   const allOlderReleases = (updateResult?.releases ?? []).filter(
-    (r) => r.is_older && r.tag_name.trim().toLowerCase() !== "latest-build"
+    (r) => r.is_older && !isRollingReleaseTag(r.tag_name)
   );
   const rollbackReleases = allOlderReleases.slice(0, MAX_ROLLBACK_VERSIONS);
   const archivedOlderCount = Math.max(0, allOlderReleases.length - rollbackReleases.length);
@@ -595,12 +620,14 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
       })
     : "";
 
-  const handleOpenAllReleases = (e: MouseEvent<HTMLAnchorElement>) => {
+  const openGitHubReleasesUrl = (url: string) => (e: MouseEvent<HTMLAnchorElement>) => {
     if (isTauriRuntime()) {
       e.preventDefault();
-      invoke("open_external_link", { url: allReleasesUrl }).catch(() => {});
+      invoke("open_external_link", { url }).catch(() => {});
     }
   };
+  const handleOpenPlatformReleases = openGitHubReleasesUrl(platformReleasesUrl);
+  const handleOpenAllReleases = openGitHubReleasesUrl(allReleasesUrl);
 
   return (
     <div className="max-w-5xl space-y-3 text-zinc-100 select-none pb-6">
@@ -733,12 +760,16 @@ export default function SettingsPanel({ onUpdateAvailable }: SettingsPanelProps 
             </button>
 
             <a
-              href={allReleasesUrl}
+              href={platformReleasesUrl}
               target="_blank"
               rel="noopener noreferrer"
-              onClick={handleOpenAllReleases}
+              onClick={handleOpenPlatformReleases}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-indigo-400 hover:text-indigo-300 hover:bg-white/5 transition-colors whitespace-nowrap"
-              title="View all releases on GitHub"
+              title={
+                IS_LINUX
+                  ? "View latest Linux release on GitHub"
+                  : "View latest Windows release on GitHub"
+              }
             >
               <span>Releases</span>
               <ExternalLink className="w-3 h-3" />

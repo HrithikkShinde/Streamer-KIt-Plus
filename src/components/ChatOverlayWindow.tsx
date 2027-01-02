@@ -223,15 +223,21 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
     [visibleMessages, nowTick, locked, isPeeking, fadeMs]
   );
 
-  // On Linux WebKitGTK transparent windows, schedule a full GTK3 surface clear/redraw
-  // right after React commits message/layout changes so stale frames cannot overlap.
+  // On Linux WebKitGTK transparent windows, schedule a full GTK3/WebKit backing-store
+  // invalidation after React commits and paints layout changes so stale frames cannot overlap.
   useEffect(() => {
     if (!linuxTransparentHud || !inDesktopRuntime || !overlayState.visible) return;
-    const rafId = window.requestAnimationFrame(() => {
-      invoke("repaint_chat_overlay").catch(() => {});
+    let raf2Id: number | null = null;
+    const raf1Id = window.requestAnimationFrame(() => {
+      raf2Id = window.requestAnimationFrame(() => {
+        invoke("repaint_chat_overlay").catch(() => {});
+      });
     });
     return () => {
-      window.cancelAnimationFrame(rafId);
+      window.cancelAnimationFrame(raf1Id);
+      if (raf2Id !== null) {
+        window.cancelAnimationFrame(raf2Id);
+      }
     };
   }, [
     linuxTransparentHud,
@@ -251,6 +257,15 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
     invoke("set_chat_overlay_clickthrough", { clickthrough: true }).catch(() => {});
   };
 
+  // On standalone Linux transparent HUD, keep the full-screen root at opacity 1 unless
+  // actively hover-dodging so WebKitGTK does not allocate an offscreen opacity group
+  // over transparent pixels (which retains dirty regions when chat rows shift up).
+  const rootOpacity = !locked
+    ? 1
+    : linuxTransparentHud && !isDodging
+    ? 1
+    : containerOpacity;
+
   return (
     <div
       className={`${embedded ? "h-full w-full rounded-2xl" : "h-screen w-screen"} flex flex-col bg-transparent select-none overflow-hidden no-scrollbar ${
@@ -262,7 +277,7 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
           ? "p-2 border border-white/10 bg-zinc-950/55 backdrop-blur-md"
           : "p-1.5 border-0 shadow-none outline-none"
       }`}
-      style={{ opacity: locked ? containerOpacity : 1 }}
+      style={{ opacity: rootOpacity }}
     >
       {/* Unlocked Move / Resize Header ONLY */}
       {!locked && (
