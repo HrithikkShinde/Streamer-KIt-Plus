@@ -15,6 +15,9 @@ interface TimedChatMessage extends ChatMessage {
   receivedAt: number;
 }
 
+const IS_LINUX =
+  typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent);
+
 function PlatformMiniDot({ platform }: { platform: string }) {
   const color =
     platform === "twitch"
@@ -84,9 +87,10 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
   });
   const [nowTick, setNowTick] = useState(() => Date.now());
   const scrollRef = useRef<HTMLDivElement>(null);
-  useEmotesVersion();
+  const emotesVersion = useEmotesVersion();
 
   const inDesktopRuntime = isInteractiveRuntime();
+  const linuxTransparentHud = IS_LINUX && !embedded;
 
   useEffect(() => {
     let cancelled = false;
@@ -206,6 +210,42 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
 
   const containerOpacity = isDodging ? 0.06 : Math.max(0.2, Math.min(1.0, config.opacity || 0.85));
   const isMinimal = config.hud_theme !== "glass";
+  const visibleMessageSignature = useMemo(
+    () =>
+      visibleMessages
+        .map((m) => {
+          const ageMs = nowTick - m.receivedAt;
+          const isDying =
+            locked && !isPeeking && fadeMs > 0 && ageMs > Math.max(0, fadeMs - 1400);
+          return `${m.id}:${isDying ? 1 : 0}`;
+        })
+        .join("|"),
+    [visibleMessages, nowTick, locked, isPeeking, fadeMs]
+  );
+
+  // On Linux WebKitGTK transparent windows, schedule a full GTK3 surface clear/redraw
+  // right after React commits message/layout changes so stale frames cannot overlap.
+  useEffect(() => {
+    if (!linuxTransparentHud || !inDesktopRuntime || !overlayState.visible) return;
+    const rafId = window.requestAnimationFrame(() => {
+      invoke("repaint_chat_overlay").catch(() => {});
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [
+    linuxTransparentHud,
+    inDesktopRuntime,
+    overlayState.visible,
+    visibleMessageSignature,
+    locked,
+    isPeeking,
+    isDodging,
+    config.hud_theme,
+    config.opacity,
+    config.font_size,
+    emotesVersion,
+  ]);
 
   const lockNow = () => {
     invoke("set_chat_overlay_clickthrough", { clickthrough: true }).catch(() => {});
@@ -213,7 +253,9 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
 
   return (
     <div
-      className={`${embedded ? "h-full w-full rounded-2xl" : "h-screen w-screen"} flex flex-col bg-transparent select-none overflow-hidden no-scrollbar transition-opacity duration-150 ${
+      className={`${embedded ? "h-full w-full rounded-2xl" : "h-screen w-screen"} flex flex-col bg-transparent select-none overflow-hidden no-scrollbar ${
+        linuxTransparentHud ? "" : "transition-opacity duration-150"
+      } ${
         !locked
           ? "p-2 border-2 border-dashed border-indigo-400/70 bg-zinc-950/75"
           : embedded
@@ -294,7 +336,9 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
                   textShadow:
                     "0 1px 2px rgba(0,0,0,0.98), -1px -1px 0 rgba(0,0,0,0.94), 1px -1px 0 rgba(0,0,0,0.94), -1px 1px 0 rgba(0,0,0,0.94), 1px 1px 0 rgba(0,0,0,0.94)",
                 }}
-                className={`px-1 py-0.5 leading-snug transition-opacity duration-500 ${clampClass} ${
+                className={`shrink-0 px-1 py-0.5 leading-snug ${
+                  linuxTransparentHud ? "" : "transition-opacity duration-500"
+                } ${clampClass} ${
                   isDying ? "opacity-15" : "opacity-100"
                 } ${
                   eventVisual
@@ -340,7 +384,9 @@ export default function ChatOverlayWindow({ embedded = false }: { embedded?: boo
                 fontSize: `${config.font_size || 13}px`,
                 backgroundColor: `rgba(${glassRgb}, ${glassAlpha})`,
               }}
-              className={`rounded-md px-2 py-1 leading-snug transition-opacity duration-500 ${clampClass} ${
+              className={`shrink-0 rounded-md px-2 py-1 leading-snug ${
+                linuxTransparentHud ? "" : "transition-opacity duration-500"
+              } ${clampClass} ${
                 eventVisual
                   ? eventVisual.hudGlassBorderClass
                   : highlighted

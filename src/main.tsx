@@ -8,6 +8,10 @@ import "./index.css";
 const params = new URLSearchParams(window.location.search);
 const view = params.get("view");
 
+if (view === "chat-overlay") {
+  document.documentElement.classList.add("chat-overlay-doc");
+}
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     {view === "chat-overlay" ? (

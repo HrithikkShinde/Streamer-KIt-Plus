@@ -60,6 +60,8 @@ windows = { version = "0.58", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"
 libc = "0.2"
+gtk = "0.18"
+webkit2gtk = "2.0"
 
 # Run ALL DSP & audio loops (including streamer-kit, rustfft, realfft) with full optimization!
 [profile.dev]

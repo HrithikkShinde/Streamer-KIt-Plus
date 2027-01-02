@@ -93,6 +93,73 @@ fn set_ignore_cursor_events_safe(win: &tauri::WebviewWindow, ignore: bool) -> Re
     win.set_ignore_cursor_events(ignore).map_err(|e| e.to_string())
 }
 
+/// Pure guard for Linux `chat-overlay` repaint requests: only allow repaints from
+/// `chat-overlay` or `main` while the overlay window is visible (never touch hidden
+/// unrealized GTK surfaces).
+#[cfg(any(target_os = "linux", test))]
+fn should_repaint_linux_chat_overlay(caller_label: &str, overlay_visible: bool) -> bool {
+    overlay_visible && matches!(caller_label, "chat-overlay" | "main")
+}
+
+/// Linux GTK3/WebKitGTK transparent overlay hardening:
+/// - Disables accelerated compositing ONLY on `chat-overlay` so WebKitGTK paints via its
+///   clean software backing store instead of stale Wayland/SHM tile caches (while leaving
+///   `main` and `volume-mixer` fully accelerated).
+/// - Attaches `CAIRO_OPERATOR_CLEAR` pre-draw hooks on both the `GtkApplicationWindow` and
+///   `WebKitWebView` so every frame wipes previous transparent pixels to `rgba(0,0,0,0)`
+///   before new chat rows paint (fixes 2x/3x overlapping text ghosting on KDE/Wayland).
+#[cfg(target_os = "linux")]
+fn configure_linux_chat_overlay_transparency(win: &tauri::WebviewWindow) {
+    use gtk::prelude::WidgetExt;
+    use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
+
+    if let Ok(gtk_win) = win.gtk_window() {
+        gtk_win.set_app_paintable(true);
+        gtk_win.connect_draw(|_, cr| {
+            if cr.save().is_ok() {
+                cr.set_operator(gtk::cairo::Operator::Clear);
+                let _ = cr.paint();
+                let _ = cr.restore();
+            }
+            gtk::glib::Propagation::Proceed
+        });
+    }
+
+    let _ = win.with_webview(|webview| {
+        let wv = webview.inner();
+        wv.set_background_color(&gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
+        if let Some(settings) = wv.settings() {
+            settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
+        }
+        wv.set_app_paintable(true);
+        wv.connect_draw(|_, cr| {
+            if cr.save().is_ok() {
+                cr.set_operator(gtk::cairo::Operator::Clear);
+                let _ = cr.paint();
+                let _ = cr.restore();
+            }
+            gtk::glib::Propagation::Proceed
+        });
+    });
+}
+
+/// Queues a full-window GTK3 redraw on `chat-overlay` (guarded by visibility) so partial
+/// damage regions can never leave stale text or emote ghosts behind.
+#[cfg(target_os = "linux")]
+fn queue_chat_overlay_redraw_linux(win: &tauri::WebviewWindow) {
+    use gtk::prelude::WidgetExt;
+
+    if !win.is_visible().unwrap_or(false) {
+        return;
+    }
+    if let Ok(gtk_win) = win.gtk_window() {
+        gtk_win.queue_draw();
+    }
+    let _ = win.with_webview(|webview| {
+        webview.inner().queue_draw();
+    });
+}
+
 #[cfg(target_os = "linux")]
 fn hide_window_linux_safe(app: &AppHandle, label: &str, delay_ms: u64) {
     let app_handle = app.clone();
@@ -2149,6 +2216,8 @@ fn apply_overlay_visibility_internal(
                 win.show().map_err(|e| e.to_string())?;
                 win.set_always_on_top(true).map_err(|e| e.to_string())?;
                 let _ = set_ignore_cursor_events_safe(&win, clickthrough);
+                #[cfg(target_os = "linux")]
+                queue_chat_overlay_redraw_linux(&win);
             }
         } else {
             win.hide().map_err(|e| e.to_string())?;
@@ -2201,6 +2270,8 @@ fn apply_overlay_clickthrough_internal(
         set_ignore_cursor_events_safe(&win, clickthrough)?;
         #[cfg(windows)]
         apply_ghost_hud_win32_flags(&win, hide_cap, clickthrough);
+        #[cfg(target_os = "linux")]
+        queue_chat_overlay_redraw_linux(&win);
         let _ = win.emit("overlay-lock-changed", clickthrough);
     }
 
@@ -2524,6 +2595,32 @@ fn set_chat_overlay_clickthrough(
 #[tauri::command]
 fn trigger_chat_peek(app: AppHandle, state: State<'_, AppState>) -> ChatOverlayState {
     trigger_peek_internal(&app, &state.chat)
+}
+
+#[tauri::command]
+fn repaint_chat_overlay(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
+    if !matches!(window.label(), "chat-overlay" | "main") {
+        return Err("Repainting the chat overlay is only permitted from main or chat-overlay.".into());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(overlay_win) = app.get_webview_window("chat-overlay") {
+            let visible = overlay_win.is_visible().unwrap_or(false);
+            if should_repaint_linux_chat_overlay(window.label(), visible) {
+                let app_handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Some(win) = app_handle.get_webview_window("chat-overlay") {
+                        queue_chat_overlay_redraw_linux(&win);
+                    }
+                });
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+    }
+    Ok(())
 }
 
 // --- Media (Spotify / YT Music) Commands ---
@@ -2964,6 +3061,8 @@ pub fn run() {
                 let _ = set_ignore_cursor_events_safe(&overlay_win, true);
                 #[cfg(windows)]
                 apply_ghost_hud_win32_flags(&overlay_win, init_chat_cfg.hide_from_capture, true);
+                #[cfg(target_os = "linux")]
+                configure_linux_chat_overlay_transparency(&overlay_win);
             }
 
             // Build Windows System Tray Icon + Context Menu
@@ -4084,6 +4183,7 @@ pub fn run() {
             set_chat_overlay_visible,
             set_chat_overlay_clickthrough,
             trigger_chat_peek,
+            repaint_chat_overlay,
             get_now_playing,
             get_media_config,
             update_media_config,
@@ -4101,7 +4201,8 @@ pub fn run() {
 mod tests {
     use super::{
         linux_lock_retry_attempts, linux_startup_settle_ms, parse_linux_portal_shortcut_id,
-        should_apply_linux_cursor_ignore, xdg_portal_request_path, LinuxShortcutAction,
+        should_apply_linux_cursor_ignore, should_repaint_linux_chat_overlay,
+        xdg_portal_request_path, LinuxShortcutAction,
     };
     #[cfg(target_os = "linux")]
     use super::linux_portal_session_handle;
@@ -4115,6 +4216,16 @@ mod tests {
         // Clearing ignore is always safe, realized or not
         assert!(should_apply_linux_cursor_ignore(false, false));
         assert!(should_apply_linux_cursor_ignore(false, true));
+    }
+
+    #[test]
+    fn linux_chat_overlay_repaint_guard_checks_caller_and_visibility() {
+        assert!(should_repaint_linux_chat_overlay("chat-overlay", true));
+        assert!(should_repaint_linux_chat_overlay("main", true));
+        assert!(!should_repaint_linux_chat_overlay("chat-overlay", false));
+        assert!(!should_repaint_linux_chat_overlay("main", false));
+        assert!(!should_repaint_linux_chat_overlay("volume-mixer", true));
+        assert!(!should_repaint_linux_chat_overlay("", true));
     }
 
     #[test]

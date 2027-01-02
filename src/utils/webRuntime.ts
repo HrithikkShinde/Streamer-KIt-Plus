@@ -2641,6 +2641,9 @@ class WebSandboxRuntime {
         return { ...this.chatOverlay } as T;
       }
 
+      case "repaint_chat_overlay":
+        return undefined as T;
+
       case "send_test_chat_messages": {
         const tag = this.chatConfig.streamer_name?.trim() || "Streamer";
         const now = Date.now();

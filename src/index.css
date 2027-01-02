@@ -16,6 +16,14 @@ body,
     "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji";
 }
 
+html.chat-overlay-doc,
+html.chat-overlay-doc body,
+html.chat-overlay-doc #root {
+  background: transparent !important;
+  background-color: transparent !important;
+  color-scheme: normal;
+}
+
 /* Fix WebKitGTK light-grey native <select> contrast on Linux */
 select {
   background-color: #18181b;

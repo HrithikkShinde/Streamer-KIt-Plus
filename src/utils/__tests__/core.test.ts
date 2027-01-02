@@ -835,6 +835,11 @@ describe("Audit regression guards", () => {
     expect(streamOpt).toBeTruthy();
     expect(streamOpt?.cpal_name).not.toContain("Streamer Kit Mic");
   });
+
+  it("handles repaint_chat_overlay IPC cleanly in WebSandboxRuntime", async () => {
+    const rt = getWebSandboxRuntime();
+    await expect(rt.invoke("repaint_chat_overlay")).resolves.toBeUndefined();
+  });
 });
 
 
